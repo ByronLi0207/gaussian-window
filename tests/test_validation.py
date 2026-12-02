@@ -251,3 +251,29 @@ def test_interleaved_timings_use_seeded_order_for_each_repetition():
     assert all(set(block) == {1, 2, 3} for block in zip(*positions, strict=True))
     assert any(len(set(path)) > 1 for path in positions)
     assert all(len(item[0]) == SAMPLES for item in measured.values())
+
+
+def test_scipy_truncate_has_its_own_matched_variance_count():
+    from baselines import scipy_truncate_moments
+    from scipy import stats
+
+    if not hasattr(stats, "truncate"):
+        pytest.skip("This SciPy does not provide the distribution-object API")
+    _, repeated = read_grid()
+    grid = repeated[:81]
+    a, b = endpoint_arrays(grid)
+    means, actual = scipy_truncate_moments(a, b)
+    ceilings = ((b - a) / 2) ** 2
+    assert means.shape == actual.shape == (81,)
+    np.testing.assert_array_equal(actual, stats.truncate(stats.Normal(), lb=a, ub=b).variance())
+    assert np.count_nonzero(actual > ceilings) == 38
+    assert np.count_nonzero(actual <= 0) == 0
+
+
+def test_adjacent_window_reference_preserves_decimal_output_precision():
+    case = Case.endpoints("adjacent", "test", 0.5, np.nextafter(0.5, 1.0))
+    with mp.workdps(110):
+        actual = reference(case)[2]
+    with mp.workdps(180):
+        target = mp_quadrature(case)[2]
+        assert abs(actual / target - 1) < mp.mpf("1e-90")

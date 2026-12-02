@@ -109,8 +109,12 @@ async function browserSmoke(executable) {
       cells: document.querySelectorAll(".tile").length,
       selected: document.querySelector(".tile[aria-pressed=true]").dataset.case,
       headline: document.querySelector("#headline-count").textContent,
+      breakdown: document.querySelector("#headline-breakdown").textContent,
       figureTitle: document.querySelector("#figure-title").textContent,
       detail: document.querySelector("#case-values").textContent,
+      caption: document.querySelector("#grid-description").textContent,
+      above: document.querySelectorAll('[data-band="above"]').length,
+      nonpositive: document.querySelectorAll('[data-band="nonpositive"]').length,
       badLinks: [...document.querySelectorAll("a[href^='#']")].filter(a => !a.hash || !document.querySelector(a.hash)).length,
       horizontalOverflow: document.documentElement.scrollWidth > innerWidth,
       resources: performance.getEntriesByType("resource").map(resource => resource.name)
@@ -119,26 +123,54 @@ async function browserSmoke(executable) {
     assert.equal(initial.cells, 81);
     assert.equal(initial.selected, "40:0.000001");
     assert.equal(initial.headline, "60 of 81");
-    assert.equal(initial.figureTitle, "SciPy returned 35 variances above the ceiling.");
+    assert.equal(initial.breakdown, "35 variances exceeded the ceiling and 25 were nonpositive");
+    assert.equal(initial.figureTitle, "Conditional variance error across the grid");
+    assert.match(initial.caption, /110 decimal digits of working precision/);
+    assert.equal(initial.above, 35);
+    assert.equal(initial.nonpositive, 25);
     assert.match(initial.detail, /Variance ceiling/);
+    assert.match(initial.detail, /scipy\.stats\.truncnorm\.stats/);
     assert.equal(initial.badLinks, 0);
     assert.equal(initial.horizontalOverflow, false);
     assert(initial.resources.every(url => url.startsWith("file:")), "The local demo requested no remote assets.");
+    const alternateScipy = await evaluate(`(() => {
+      const method = document.querySelector("#implementation");
+      const alternate = method.querySelector('[value="scipy_truncate"]');
+      const recorded = globalThis.GaussianWindowGrid.rows.some(row => row.scipy_truncate?.variance != null);
+      if (alternate.hidden) return { hidden: true, recorded };
+      method.value = "scipy_truncate";
+      method.dispatchEvent(new Event("change"));
+      const above = document.querySelectorAll('[data-band="above"]').length;
+      const nonpositive = document.querySelectorAll('[data-band="nonpositive"]').length;
+      const result = document.querySelector("#case").textContent;
+      document.querySelector('#estimate [value="log_mass"]').click();
+      const missing = document.querySelectorAll('[data-band="unavailable"]').length;
+      const missingText = document.querySelector("#case").textContent;
+      method.value = "scipy";
+      method.dispatchEvent(new Event("change"));
+      document.querySelector('#estimate [value="variance"]').click();
+      return { hidden: false, recorded, above, nonpositive, result, missing, missingText };
+    })()`);
+    assert.equal(alternateScipy.hidden, !alternateScipy.recorded);
+    if (alternateScipy.recorded) {
+      assert.equal(alternateScipy.above, 38);
+      assert.equal(alternateScipy.nonpositive, 0);
+      assert.match(alternateScipy.result, /scipy\.stats\.truncate\(Normal\(\)\)\.variance\(\)/);
+      assert.equal(alternateScipy.missing, 81);
+      assert.match(alternateScipy.missingText, /no log interval mass estimate/);
+    }
     const metrics = await evaluate(`(() => {
-      const estimate = document.querySelector("#estimate");
-      estimate.value = "log_mass";
-      estimate.dispatchEvent(new Event("change"));
+      document.querySelector('#estimate [value="log_mass"]').click();
       const mass = document.querySelector("#detail-heading").textContent;
       const massTitle = document.querySelector("#figure-title").textContent;
-      estimate.value = "mean_u";
-      estimate.dispatchEvent(new Event("change"));
+      document.querySelector('#estimate [value="mean_u"]').click();
       return [mass, document.querySelector("#detail-heading").textContent,
         massTitle, document.querySelector("#figure-title").textContent];
     })()`);
     assert.match(metrics[0], /Log interval mass/);
     assert.match(metrics[1], /Normalized mean/);
-    assert.match(metrics[2], /^SciPy estimated log interval mass within 10⁻⁸ of the reference in \d+ of 81 windows\.$/);
-    assert.match(metrics[3], /^SciPy estimated normalized mean within 10⁻⁸ of the reference in \d+ of 81 windows\.$/);
+    assert.equal(metrics[2], "Log interval mass error across the grid");
+    assert.equal(metrics[3], "Normalized mean error across the grid");
 
     await evaluate('document.querySelector(".tile[aria-pressed=true]").focus()');
     await call("Input.dispatchKeyEvent", { type: "keyDown", key: "ArrowRight", code: "ArrowRight", windowsVirtualKeyCode: 39 });
@@ -162,7 +194,7 @@ async function browserSmoke(executable) {
       return [
         document.activeElement.dataset.case,
         document.querySelector("#implementation").value,
-        document.querySelector("#estimate").value,
+        document.querySelector("#estimate input:checked").value,
         document.querySelector("#case").textContent,
         document.querySelector("#implementation [value=r]").hidden,
         document.querySelector("#width-context").textContent,
@@ -224,6 +256,24 @@ async function browserSmoke(executable) {
     assert.match(calculator.variance, /e-\d+|× 10/);
     assert.match(calculator.modeStatus, /calculate moments/i);
     assert.equal(calculator.finalStatus, "");
+    const tolerance = await evaluate(`(() => {
+      const mode = document.querySelector("#calc-mode");
+      mode.value = "endpoints";
+      mode.dispatchEvent(new Event("change"));
+      document.querySelector("#calc-a").value = "0";
+      document.querySelector("#calc-second").value = "1";
+      const limit = document.querySelector("#calc-rtol");
+      limit.value = "1e-150";
+      document.querySelector("#calculator-form").requestSubmit();
+      return {
+        note: document.getElementById(limit.getAttribute("aria-describedby")).textContent,
+        error: document.querySelector("#calc-error").textContent,
+        empty: document.querySelector("#calc-variance").textContent === "—",
+      };
+    })()`);
+    assert.match(tolerance.note, /\(0, 1\].*at most 64 nodes/);
+    assert.match(tolerance.error, /cannot be reached with at most 64 nodes/);
+    assert.equal(tolerance.empty, true);
     const narrowMean = await evaluate(`(() => {
       const mode = document.querySelector("#calc-mode");
       mode.value = "endpoints";
@@ -281,16 +331,20 @@ async function browserSmoke(executable) {
         const selected = records(oneRow)[0];
         const reference = globalThis.GaussianWindowGrid.rows.find(row => row.a === 8 && row.nominalWidth === 0.1);
         const momentNames = ["variance", "log_mass", "mean_u"];
+        const comparatorNames = reference.scipy_truncate?.variance == null
+          ? ["scipy", "r", "window"] : ["scipy", "r", "window", "scipy_truncate"];
         const gridMatches = records(oneRow).length === 1 && records(allRows).length === 81 &&
           Number(selected.a) === 8 && Number(selected.b) === 8.1 &&
           momentNames.every(name => selected["reference_" + name] === reference.referenceDecimal[name]) &&
-          ["scipy", "r", "window"].every(method => momentNames.every(name => {
+          comparatorNames.every(method => momentNames.every(name => {
             const result = reference[method][name];
             const expected = result === null ? "" : Object.is(result, -0) ? "-0" : String(result);
             return selected[method + "_" + name] === expected;
           })) &&
-          oneRow.split("\\n")[0] ===
-            "a,b,nominal_width,represented_width,variance_ceiling,reference_variance,reference_log_mass,reference_mean_u,scipy_variance,scipy_log_mass,scipy_mean_u,r_variance,r_log_mass,r_mean_u,window_variance,window_log_mass,window_mean_u" &&
+          oneRow.split("\\n")[0] === [
+            "a", "b", "nominal_width", "represented_width", "variance_ceiling",
+            ...["reference", ...comparatorNames].flatMap(method => momentNames.map(name => method + "_" + name)),
+          ].join(",") &&
           allRows.split("\\n").includes(oneRow.split("\\n")[1]);
 
         clipboardStub.writeText = async () => { throw new Error("Clipboard permission denied."); };
@@ -373,6 +427,10 @@ async function browserSmoke(executable) {
 
     const precision = await evaluate(`(() => {
       const choose = (id, value) => {
+        if (id === "estimate") {
+          document.querySelector('#estimate [value="' + value + '"]').click();
+          return;
+        }
         const select = document.getElementById(id);
         select.value = value;
         select.dispatchEvent(new Event("change"));
@@ -428,7 +486,8 @@ async function browserSmoke(executable) {
     }, {
       showcaseError: true, deepTailError: true, tinyVarianceError: true,
       rHidden: true, staleR: false,
-      methods: ["Gaussian Window", "Adaptive quadrature", "SciPy"],
+      methods: ["Gaussian Window", "Adaptive quadrature", "scipy.stats.truncnorm.stats",
+        ...(alternateScipy.recorded ? ["scipy.stats.truncate(Normal())"] : [])],
     }, `Precision and core-only regression: ${JSON.stringify({ precision, coreOnly })}`);
     console.log("Chrome demo check passed (controls, exact CSV, precision, core-only data, 320/390/400px).");
   } finally {

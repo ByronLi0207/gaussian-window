@@ -3,8 +3,13 @@ html { scroll-padding-top: 12px; }
 .topbar div { flex-wrap: wrap; align-items: baseline; row-gap: 5px; }
 .figure-title { font-size: 20px; line-height: 1.35; margin: 0 0 10px; padding: 0; border: 0; }
 .controls { column-gap: 15px; }
-.comparison-controls { display: flex; flex-wrap: wrap; gap: 4px 9px; align-items: center; }
-.comparison-controls label { gap: 5px; }
+.plot-quantity { display: flex; flex-wrap: wrap; gap: 4px 10px; min-width: 0; margin: 0; padding: 0; border: 0; }
+.plot-quantity legend { margin-bottom: 2px; color: var(--muted); }
+.plot-quantity label { gap: 4px; }
+.plot-quantity input { margin: 0; accent-color: #4d4d4d; }
+.controls label[for="implementation"] { align-self: flex-end; }
+.controls #implementation { max-width: 100%; }
+.controls .width-control { flex-basis: 100%; }
 .controls label { white-space: nowrap; }
 .controls input[type="range"] { width: clamp(78px, 14vw, 158px); }
 .controls output { min-width: 2.5em; }
@@ -22,10 +27,11 @@ html { scroll-padding-top: 12px; }
 #chart .marker { fill: none; stroke: currentColor; stroke-width: 1.5; }
 #chart .tile[data-band="close"] { color: #666; }
 #chart .tile[data-band="large"] { color: #4d4d4d; }
-#chart .tile[data-band="invalid"] { color: #333; }
-#chart .tile[data-band="unavailable"] { color: #888; }
+#chart .tile[data-band="above"], #chart .tile[data-band="nonpositive"] { color: #333; }
+#chart .tile[data-band="nonfinite"], #chart .tile[data-band="unavailable"] { color: #888; }
 #chart .tile[data-band="close"] .marker { fill: currentColor; stroke: none; }
 #chart .tile[data-band="large"] .marker { fill: currentColor; }
+#chart .tile[data-band="above"] .marker { fill: currentColor; }
 #chart .tile .selection { fill: none; stroke: transparent; stroke-width: 1.2; }
 #chart .tile[aria-pressed="true"], #chart .tile:focus-visible, #chart .tile:hover { color: var(--data); }
 #chart .tile[aria-pressed="true"] .selection,
@@ -53,13 +59,14 @@ section th, section td { padding-right: 10px; }
 #calculator-form select, #calculator-form input, #calculator-form button { font: inherit; }
 .calc-fields { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 13px; margin: 8px 0; }
 .calc-fields input { display: block; width: 100%; }
+.field-note { margin: 5px 0 10px; color: var(--muted); font-size: 15px; }
 .form-error { margin: 6px 0; color: #333; }
 .form-error:empty { display: none; }
 .calc-status { margin: 0 0 8px; color: var(--muted); font-size: 15px; }
 .calc-status:empty { display: none; }
 @media (max-width: 600px) {
   .topbar div { column-gap: 11px; }
-  .topbar .name { flex-basis: 100%; }
+  .controls label[for="implementation"] { flex-wrap: wrap; }
   .controls { column-gap: 14px; }
   .controls .width-control { display: grid; grid-template-columns: max-content minmax(50px, 1fr) max-content; width: 100%; gap: 8px; }
   .controls .width-control input { width: 100%; min-width: 0; margin: 0; }

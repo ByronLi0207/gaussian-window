@@ -174,3 +174,20 @@ def test_paired_confidence_interval_remains_nonzero_at_all_ties() -> None:
     assert row["paired_mcse"] == 0
     assert row["coverage_diff_mc95_lower"] == pytest.approx(-upper)
     assert row["coverage_diff_mc95_upper"] == pytest.approx(upper)
+
+
+def test_linear_tilt_variance_matches_high_precision_through_switch_and_reflection() -> None:
+    slopes = np.array([0.0, 1e-12, -0.5, 0.5000000000000001, 2.0, -2.0])
+    comparison = []
+    with inference.mp.workdps(80):
+        for slope in slopes:
+            _, _, variance = inference.high_precision_local(inference.mp.mpf(float(slope)), 0)
+            comparison.append(float(variance))
+    np.testing.assert_allclose(inference.linear_tilt_unit_variance(slopes), comparison, rtol=3e-14)
+
+
+def test_selected_policy_score_uses_the_common_anchor_and_reduces_root_error() -> None:
+    _, policy, _ = inference.weather_fit(selected=True)
+    assert policy["selected_score_coordinate"] == "common_selection_window"
+    assert policy["old_split_anchor_location_error_c"] > 1e-11
+    assert policy["location_abs_error_vs_mp"] < 2e-12

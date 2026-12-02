@@ -3,11 +3,13 @@
 import argparse
 import csv
 import json
+import math
 import platform
 import random
 import statistics
 import sys
 from time import perf_counter_ns
+from unittest.mock import patch
 
 import mpmath as mp
 import numpy as np
@@ -31,7 +33,7 @@ from baselines import (
 )
 from setup_native import HERE
 
-from gaussian_window import window_moments
+from gaussian_window import _core, window_moments
 
 SAMPLES = 7
 BENCHMARK_SEED = 741093
@@ -360,6 +362,55 @@ def benchmark(native, strict):
     return results, repetitions, metadata, fixed_calibration
 
 
+def threshold_benchmark():
+    """Time identical inputs and output contracts on either side of the exact-check guard."""
+    selected_order = 13
+    with mp.workdps(110):
+        drop = mp.mpf("0.5")
+        delta = (
+            2 * mp.exp(drop) * (drop / 2) ** (selected_order - 1) / mp.factorial(selected_order - 1)
+        )
+        bound = float(delta * (2 + delta))
+    tolerances = {"ordinary": bound * 1.01, "near_threshold": math.nextafter(bound, math.inf)}
+    rng = random.Random(BENCHMARK_SEED)
+    rows = []
+    for count in (1296, 20_000):
+        lower = np.zeros(count)
+        upper = np.linspace(0.02, 0.35, count)
+        upper[-1] = 1.0
+        operations = {
+            label: (
+                lambda rtol=rtol, lower=lower, upper=upper: window_moments(lower, upper, rtol=rtol),
+                10 if count < 2000 else 4,
+            )
+            for label, rtol in tolerances.items()
+        }
+        samples = sample_interleaved(operations, rng)
+        expected = samples["ordinary"][1]
+        for label, (times, results, _) in samples.items():
+            assert expected.order == results.order == selected_order
+            for quantity in ("log_mass", "mean", "variance", "mean_u", "variance_u"):
+                np.testing.assert_array_equal(
+                    getattr(results, quantity), getattr(expected, quantity)
+                )
+            with patch.object(_core, "_exact_density_drop", wraps=_core._exact_density_drop) as spy:
+                operations[label][0]()
+            rows.append(
+                {
+                    "windows": count,
+                    "tolerance_profile": label,
+                    "rtol": tolerances[label],
+                    "selected_order": results.order,
+                    "exact_drop_rows": spy.call_count,
+                    "repeats": SAMPLES,
+                    "median_ns_per_call": statistics.median(times),
+                    "q25_ns_per_call": float(np.percentile(times, 25)),
+                    "q75_ns_per_call": float(np.percentile(times, 75)),
+                }
+            )
+    return rows
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     options = parser.add_mutually_exclusive_group()
@@ -370,6 +421,7 @@ def main():
     write_csv("benchmark.csv", rows)
     write_csv("benchmark_repetitions.csv", repetitions)
     write_csv("fixed_order_calibration.csv", calibration)
+    write_csv("threshold_benchmark.csv", threshold_benchmark())
     (HERE / "benchmark_metadata.json").write_text(
         json.dumps(metadata, indent=2) + "\n", encoding="utf-8"
     )

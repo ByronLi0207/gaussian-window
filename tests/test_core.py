@@ -1,11 +1,13 @@
 import math
 from collections import UserList
 from dataclasses import FrozenInstanceError
+from datetime import date, timedelta
+from unittest.mock import patch
 
 import numpy as np
 import pytest
 
-from gaussian_window import WindowMoments, window_moments, window_moments_from_width
+from gaussian_window import WindowMoments, _core, window_moments, window_moments_from_width
 
 
 def test_narrow_far_tail_regression() -> None:
@@ -255,6 +257,39 @@ def test_reported_bound_respects_exactly_verified_tolerance() -> None:
     )
 
 
+def test_near_tolerance_batch_rechecks_only_possible_maxima() -> None:
+    upper = np.linspace(0.01, 0.2, 1296)
+    threshold = float.fromhex("0x1.52daa2a400380p+0")
+    upper[-2:] = threshold
+    with patch.object(_core, "_exact_density_drop", wraps=_core._exact_density_drop) as exact_drop:
+        batch = window_moments(np.zeros_like(upper), upper)
+        assert exact_drop.call_count == 1
+    assert batch.order == window_moments(0, threshold).order == 13
+
+
+def test_near_tolerance_batch_preserves_rounded_maximum_ties() -> None:
+    high, h = 0.49, 0.25
+    near_tie = math.nextafter(high, math.inf)
+    # The two supplied intervals have the same rounded float64 density drop.
+    low = window_moments_from_width(high, h, order=8).log_density_drop
+    high_drop = window_moments_from_width(near_tie, h, order=8).log_density_drop
+    assert low == high_drop
+    tol = 6.7883273729054135e-6
+    assert window_moments_from_width(high, h, rtol=tol).order == 5
+    assert window_moments_from_width(near_tie, h, rtol=tol).order == 6
+    assert window_moments_from_width([high, near_tie], h, rtol=tol).order == 6
+
+
+def test_natural_variance_rounds_across_the_least_subnormal_threshold() -> None:
+    anchor = float.fromhex("0x1.05e4917a489b9p+535")
+    width = float.fromhex("0x1.3cab8758419d5p-536")
+    # An 85-digit integration gives natural variance 0.5000000000000000665878
+    # in units of the least subnormal. The previous width is below one half.
+    reduced = math.nextafter(width, 0)
+    assert window_moments_from_width(anchor, reduced).variance == 0
+    assert window_moments_from_width(anchor, width).variance == math.ulp(0.0)
+
+
 @pytest.mark.parametrize("anchor_multiple", [0, 1, 3])
 def test_smallest_width_means_round_toward_mode_and_reflect(anchor_multiple: int) -> None:
     width = math.ulp(0.0)
@@ -428,3 +463,45 @@ def test_userlist_validates_nested_masks_before_numpy_conversion() -> None:
     np.testing.assert_array_equal(
         window_moments(0.0, unmasked).mean, window_moments(0.0, [[0.5, 0.6]]).mean
     )
+
+
+@pytest.mark.parametrize("missing", [False, True])
+def test_array_protocol_preserves_mask_until_validation(missing: bool) -> None:
+    class WrappedEndpoints:
+        def __array__(self, dtype=None, copy=None):
+            return np.ma.array([0.0, 0.2], dtype=dtype, mask=[missing, False])
+
+    wrapped = WrappedEndpoints()
+    if missing:
+        with pytest.raises(ValueError, match="masked"):
+            window_moments(wrapped, 0.5)
+        with pytest.raises(ValueError, match="masked"):
+            window_moments(UserList([wrapped]), 0.5)
+    else:
+        np.testing.assert_array_equal(
+            window_moments(wrapped, 0.5).mean, window_moments([0.0, 0.2], 0.5).mean
+        )
+        np.testing.assert_array_equal(
+            window_moments(UserList([wrapped]), 0.5).mean,
+            window_moments([[0.0, 0.2]], 0.5).mean,
+        )
+
+
+@pytest.mark.parametrize(
+    "temporal",
+    [
+        np.datetime64("1970-01-02"),
+        np.timedelta64(1, "D"),
+        np.timedelta64(1, "ns"),
+        np.array([np.timedelta64(1, "D")]),
+        np.array([np.datetime64("1970-01-02")], dtype=object),
+        UserList([np.array(np.timedelta64(1, "ns"), dtype=object)]),
+        [date(1970, 1, 2)],
+        [timedelta(days=1)],
+    ],
+)
+def test_temporal_values_cannot_become_unitless_endpoints_or_widths(temporal) -> None:
+    with pytest.raises(ValueError, match="datetime or timedelta"):
+        window_moments(0.0, temporal)
+    with pytest.raises(ValueError, match="datetime or timedelta"):
+        window_moments_from_width(0.0, temporal)

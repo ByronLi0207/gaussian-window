@@ -89,7 +89,7 @@ def grid_asset(rows: list[dict[str, str]]) -> str:
                 ("nominalWidth", "nominal_width"), ("varianceCeiling", "variance_ceiling"),
             )
         }
-        for source in ("reference", "scipy", "r"):
+        for source in ("reference", "scipy", "scipy_truncate", "r"):
             cell[source] = {
                 field: csv_number(row.get(f"{source}_{field}", "")) for field in METRICS
             }
@@ -134,6 +134,8 @@ def fixtures(rows: list[dict[str, str]]) -> list[Case]:
         Case("three-minsub-endpoints", "rounding", "endpoints", 0.0, 3 * math.ulp(0)),
         Case("three-minsub-reflected", "rounding", "endpoints", -3 * math.ulp(0), 0.0),
         Case("three-minsub-explicit", "rounding", "width", 0.0, 3 * math.ulp(0)),
+        Case("variance-subnormal-threshold", "underflow", "width",
+             float.fromhex("0x1.05e4917a489b9p+535"), float.fromhex("0x1.3cab8758419d5p-536")),
         Case("below-exact-bound", "order", "endpoints", 0, 0.5, rtol=3.3502436023258006e-12),
         Case("above-exact-bound", "order", "endpoints", 0, 0.5, rtol=3.350243602325801e-12),
         Case("subnormal-tolerance", "order", "endpoints", 0, 2.0**-537, rtol=math.ulp(0)),

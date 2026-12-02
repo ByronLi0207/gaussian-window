@@ -20,7 +20,7 @@ from scipy.optimize import brentq
 from scipy.special import ndtri
 from scipy.stats import beta, truncnorm
 
-from gaussian_window import window_moments
+from gaussian_window import window_moments, window_moments_from_width
 
 HERE = Path(__file__).resolve().parent
 SEED = 129749
@@ -45,6 +45,8 @@ PAIRED_CONTRASTS = (
     ("gaussian_window", "scipy"),
     ("gaussian_window_adaptive_fallback", "gaussian_window"),
     ("likelihood_ratio", "adaptive_reference"),
+    ("uniform_variance", "adaptive_reference"),
+    ("linear_tilt_variance", "adaptive_reference"),
 )
 
 
@@ -270,6 +272,33 @@ def likelihood_ratio_statistics(
     return np.maximum(statistics, 0.0)
 
 
+def linear_tilt_unit_variance(slopes: NDArray) -> NDArray:
+    """Variance on [0,1] under density proportional to exp(slope*u)."""
+    t = np.abs(np.asarray(slopes, dtype=float))
+    result = np.empty_like(t)
+    small = t <= 0.5
+    # The second derivative of log(expm1(t)/t) has these Bernoulli
+    # coefficients B_(2k)*(2k−1)/(2k)! for powers t^(2k−2).
+    bernoulli_pairs = (
+        (1, 6),
+        (-1, 30),
+        (1, 42),
+        (-1, 30),
+        (5, 66),
+        (-691, 2730),
+        (7, 6),
+        (-3617, 510),
+    )
+    coefficients = [
+        (p / q) * (2 * k - 1) / math.factorial(2 * k)
+        for k, (p, q) in enumerate(bernoulli_pairs, start=1)
+    ]
+    result[small] = np.polynomial.polynomial.polyval(t[small] ** 2, coefficients)
+    large = t[~small]
+    result[~small] = (1 / large) ** 2 - np.exp(-large) / (-np.expm1(-large)) ** 2
+    return result
+
+
 def curvature_grid() -> list[dict]:
     rows = []
     for a in HARD_ANCHORS:
@@ -395,6 +424,8 @@ def coverage_rows() -> tuple[list[dict], list[dict], list[dict]]:
         )
         policy_vars = fill_outside_scope(lower, upper, package_vars, package_in_scope)
         scipy_vars = scipy_moments(lower, upper)[1]
+        uniform_vars = aligned_width**2 / 12
+        tilt_vars = aligned_width**2 * linear_tilt_unit_variance(-lower * aligned_width)
         likelihood_ratios = likelihood_ratio_statistics(
             fits, means, eta_true, width, design.observations
         )
@@ -437,6 +468,8 @@ def coverage_rows() -> tuple[list[dict], list[dict], list[dict]]:
             ("gaussian_window", package_vars),
             ("gaussian_window_adaptive_fallback", policy_vars),
             ("scipy", scipy_vars),
+            ("uniform_variance", uniform_vars),
+            ("linear_tilt_variance", tilt_vars),
             ("likelihood_ratio", None),
         ):
             fallback_rows = (~package_in_scope) & (method == "gaussian_window_adaptive_fallback")
@@ -486,6 +519,11 @@ def coverage_rows() -> tuple[list[dict], list[dict], list[dict]]:
                     "median_se_ratio": float(np.median(ses[available] / reference_se[available]))
                     if count and variance_outputs is not None
                     else None,
+                    "max_variance_rel_error_vs_adaptive": (
+                        float(np.max(abs(variances[available] / ref_vars[available] - 1)))
+                        if count and variance_outputs is not None
+                        else None
+                    ),
                     "max_alignment_width_rel_error": float(np.max(abs(aligned_width / width - 1))),
                     "high_precision_digits": MP_DIGITS,
                     "high_precision_spot_checks": len(mle_errors),
@@ -685,9 +723,63 @@ def weather_endpoints(location: float, inputs: FitInputs) -> tuple[NDArray, NDAr
     return (left - half - location) / inputs.scale, (right + half - location) / inputs.scale, counts
 
 
-def rounded_likelihood(
+def selected_weather_common_anchor(
     location: float, inputs: FitInputs, method: str
 ) -> tuple[float, float, float]:
+    """Calculate the selected likelihood score in one local selection coordinate."""
+    if inputs.selected_centers is None:
+        raise ValueError("A selected weather likelihood needs a selection window")
+    first, last = inputs.selected_centers
+    selection_width = (last - first) + BIN_WIDTH_C
+    left, right, counts = weather_terms(inputs)
+    offsets = left - first
+    widths = (right - left) + BIN_WIDTH_C
+    anchor = (first - BIN_WIDTH_C / 2 - location) / inputs.scale
+    lower = anchor + offsets / inputs.scale
+    standardized_widths = widths / inputs.scale
+    if method == "scipy":
+        # SciPy's published backend returns an absolute standardized mean.
+        upper = lower + standardized_widths
+        mass, mean, variance = weather_moments(lower, upper, method)
+        width_in_binary64 = upper - lower
+        means_u = (mean - lower) / width_in_binary64
+        variances_u = variance / width_in_binary64**2
+    elif method in ("gaussian_window", "gaussian_window_adaptive_fallback"):
+        rows = []
+        for lo, width in zip(lower, standardized_widths, strict=True):
+            try:
+                moments = window_moments_from_width(float(lo), float(width))
+            except ValueError as exc:
+                if method != "gaussian_window_adaptive_fallback" or "log-density drop" not in str(
+                    exc
+                ):
+                    raise
+                moments = scaled_adaptive_moments(float(lo), float(width))
+            rows.append((moments.log_mass, moments.mean_u, moments.variance_u))
+        mass, means_u, variances_u = np.asarray(rows).T
+    else:
+        raise ValueError(f"Unknown selected weather moment method {method!r}")
+
+    # The final row is the selection interval. On U=(T−A)/H, the bin mean
+    # has an offset and a bin-width multiple of its unit-coordinate mean.
+    # All score terms share this anchor before the signed sum is evaluated.
+    width_ratios = widths[:-1] / selection_width
+    centered_means = offsets[:-1] / selection_width - means_u[-1] + width_ratios * means_u[:-1]
+    centered_variances = width_ratios**2 * variances_u[:-1] - variances_u[-1]
+    derivative_scale = selection_width / inputs.scale**2
+    bin_counts = counts[:-1]
+    return (
+        math.fsum(bin_counts * (mass[:-1] - mass[-1])),
+        derivative_scale * math.fsum(bin_counts * centered_means),
+        derivative_scale**2 * math.fsum(bin_counts * centered_variances),
+    )
+
+
+def rounded_likelihood(
+    location: float, inputs: FitInputs, method: str, *, common_anchor: bool = True
+) -> tuple[float, float, float]:
+    if inputs.selected_centers is not None and common_anchor:
+        return selected_weather_common_anchor(location, inputs, method)
     lower, upper, counts = weather_endpoints(location, inputs)
     mass, mean, var = weather_moments(lower, upper, method)
     return (
@@ -800,6 +892,7 @@ def weather_fit(*, selected: bool = False) -> list[dict]:
             *,
             loose_fit: float | None = None,
             loose_score: float | None = None,
+            split_anchor_fit: float | None = None,
         ) -> dict:
             fallback_calls, selection_fallback = 0, False
             selection_drop, local_slope, local_slope_se = None, None, None
@@ -834,6 +927,17 @@ def weather_fit(*, selected: bool = False) -> list[dict]:
                 "model_based_se_c": float(se),
                 "adaptive_fallback_calls_at_fit": fallback_calls,
                 "selection_used_fallback_at_fit": selection_fallback,
+                "selected_score_coordinate": (
+                    ("high_precision_reference" if is_reference else "common_selection_window")
+                    if selected
+                    else None
+                ),
+                "old_split_anchor_location_hat_c": split_anchor_fit,
+                "old_split_anchor_location_error_c": (
+                    None
+                    if split_anchor_fit is None
+                    else float(abs(mp.mpf(split_anchor_fit) - reference))
+                ),
                 "reference_decimal_digits": MP_DIGITS,
                 "reference_location_hat_c_decimal": mp.nstr(reference, MP_DIGITS),
                 "reference_score_residual_abs": mp.nstr(abs(ref_score), 8),
@@ -873,6 +977,17 @@ def weather_fit(*, selected: bool = False) -> list[dict]:
             loose_fit = brentq(
                 binary_score, *bracket, xtol=WEATHER_LOOSE_SOLVER_XTOL, rtol=WEATHER_SOLVER_RTOL
             )
+            split_anchor_fit = None
+            if selected:
+                split_anchor_fit = brentq(
+                    lambda mu, backend: rounded_likelihood(
+                        mu, inputs, backend, common_anchor=False
+                    )[1],
+                    *bracket,
+                    args=(method,),
+                    xtol=WEATHER_SOLVER_XTOL,
+                    rtol=WEATHER_SOLVER_RTOL,
+                )
             ll, score_at_fit, hessian = rounded_likelihood(fit, inputs, method)
             rows.append(
                 result_row(
@@ -884,6 +999,7 @@ def weather_fit(*, selected: bool = False) -> list[dict]:
                     1 / math.sqrt(-hessian),
                     loose_fit=loose_fit,
                     loose_score=binary_score(loose_fit),
+                    split_anchor_fit=split_anchor_fit,
                 )
             )
 

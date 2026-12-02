@@ -4,7 +4,7 @@
 
 <sub>Figure 1. Conditional variance estimates for [40, 40.000001], evaluated at matched binary64 endpoints.</sub>
 
-Gaussian Window computes log probability mass, conditional mean, and conditional variance for narrow standard-normal intervals. SciPy returned 60 impossible variances in 81 stress-test windows. The [interactive comparison](docs/index.html) shows the three quantities and lets you evaluate your own interval. [Recorded test results](validation/summary.json)
+Gaussian Window computes log probability mass, conditional mean, and conditional variance for narrow standard-normal intervals. SciPy's `scipy.stats.truncnorm.stats` returned 60 impossible variances in 81 stress-test windows. On the same inputs, `scipy.stats.truncate(Normal()).variance()` returned 38 variances above the ceiling. The [interactive comparison](docs/index.html) shows the three quantities and lets you evaluate your own interval. [Recorded test results](validation/summary.json)
 
 ## Installation
 
@@ -53,7 +53,19 @@ print(window.log_mass, window.log_variance)
 | `variance_quadrature_rel_bound`, `variance_quadrature_abs_bound` | Exact-arithmetic truncation bounds evaluated in binary64 |
 | `log_variance_quadrature_rel_bound`, `log_variance_quadrature_abs_bound` | Natural logarithms of those bounds |
 
-`rtol` is a positive relative quadrature target at most one. The package selects a common order for a batch and checks borderline tolerance comparisons using exact binary64 inputs. Pass `order=` to study a fixed rule even when it exceeds the requested error budget. Scalar calls return scalar fields, and array calls return fields with the broadcast shape. Unsupported windows raise `ValueError`. For a nonstandard normal, first standardize the endpoints (or anchor and width), then map the conditional mean and variance back with the location and scale. Use the standardized log mass directly.
+`rtol` is a positive relative variance quadrature target at most one. The package searches up to 64 nodes for a common batch order and checks borderline comparisons on the critical windows using exact binary64 inputs. Pass `order=` to study a fixed rule even when it exceeds the requested error budget. Scalar calls return scalar fields, and array calls return fields with the broadcast shape. Unsupported windows raise `ValueError`. For a nonstandard normal, first standardize the endpoints (or anchor and width), then map the conditional mean and variance back with the location and scale. Use the standardized log mass directly.
+
+### Log mass ratios with a common anchor
+
+Use this API when the individual log masses are so large in magnitude that subtracting them loses the difference.
+
+```python
+from gaussian_window import window_log_mass_ratio_from_width
+
+print(window_log_mass_ratio_from_width(1e8, 1.1e-9, 1e-9))
+```
+
+The ratio API factors out the common anchor density, then compares the widths and their scaled integrals. Both windows must lie within the supported density drop. This example returns about 0.0904. [Matched high-precision ratios](validation/mass_ratio.csv)
 
 ## Numerical method
 
@@ -69,7 +81,7 @@ Here $D(u)$ is the log-density drop from the mode. Positivity and polynomial exa
 
 - The [matched-input accuracy table](validation/accuracy.csv) records log-mass, mean, and variance differences against a high-precision reference. Cases include nearly symmetric windows crossing zero and explicit widths far smaller than the spacing of the tail anchor. The [bound study](validation/bound_study.csv) varies order where the truncation error can be measured independently of binary64 arithmetic.
 - The [comparison guide](validation/README.md#comparators-and-timing) covers SciPy, R `truncnorm`, the stable truncated Gaussian Torch package, and Apache Commons Statistics. The timing study uses warmed scalar calls and three batch sizes. It includes a wider holdout and compares equal-output fixed Gauss–Legendre and density series alongside the adaptive and native implementations. Reports list the observed errors, output fields, and timings for each workload.
-- The [statistical checks](validation/README.md#statistical-consequences) examine a hard-truncated Gaussian location likelihood with known scale, and a separate rounded-temperature working likelihood. These examples compare Wald and likelihood-ratio coverage on paired fits, and check a scaled adaptive fallback on a selection band in public rounded records.
+- The [statistical checks](validation/README.md#statistical-consequences) examine a hard-truncated Gaussian location likelihood with known scale, and a separate rounded-temperature working likelihood. They compare Wald and likelihood-ratio coverage on paired fits, including uniform and linear-tilt variance controls. The linear-tilt control and the adaptive reference give the same coverage decisions in these simulations. A separate rounded-weather example checks a scaled adaptive fallback and a common-anchor score.
 
 ## Limitations
 
@@ -81,7 +93,7 @@ The runtime has a narrow scope. General truncated-normal software offers interva
 make all
 ```
 
-The locked analysis rebuilds the comparisons, inferential results, figures, and browser data. `make all-native` also provisions and requires the pinned R, Torch, and Java comparisons on the benchmark platform. Use `make figures` to redraw the figures and portfolio cover from the recorded validation tables. The [validation guide](validation/README.md) lists prerequisites and explains the benchmark conditions. Use `make checks` for tests, lint, and types, and `make build` for the wheel and source distribution. [Portfolio cover](validation/figures/cover.png)
+`make all` rebuilds the portable comparisons, inferential results, figures, and browser data. `make all-native` adds the pinned R, Torch, and Java comparisons on the benchmark platform and records their tables in `validation/native/`. Use `make all` to restore the portable view after a native run. Use `make figures` to redraw the figures and portfolio cover from the recorded validation tables. The [validation guide](validation/README.md) lists prerequisites and explains the benchmark conditions. Use `make verify-artifacts` to check the recorded validation snapshot, `make checks` for tests, lint, and types, and `make build` for the wheel and source distribution. [Portfolio cover](validation/figures/cover.png)
 
 ## Citation and licences
 

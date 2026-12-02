@@ -18,12 +18,18 @@ from baselines import (
     r_moments,
     scipy_log_mass,
     scipy_moments,
+    scipy_truncate_moments,
     stable_available,
     stable_implementation,
 )
+from scipy import stats
 from setup_native import HERE
 
-from gaussian_window import window_moments, window_moments_from_width
+from gaussian_window import (
+    window_log_mass_ratio_from_width,
+    window_moments,
+    window_moments_from_width,
+)
 from gaussian_window._core import _rule
 
 REFERENCE_DPS = 110
@@ -193,7 +199,7 @@ def reference(case):
     if case.api == "anchor_width":
         return mp_quadrature(case)
     a, b, width, _mode = mp_input(case)
-    if width < mp.mpf("1e-22"):
+    if width < mp.mpf("1e-12") * max(1, abs(a), abs(b)):
         return mp_quadrature(case)
     return analytic_reference(a, b, width)
 
@@ -243,6 +249,42 @@ def input_definitions():
     return definitions
 
 
+def mass_ratio_study():
+    cases = (
+        ("tail-close-widths", 1e8, 1.1e-9, 1e-9),
+        ("reflected-tail-close-widths", -1e8, 1.1e-9, 1e-9),
+        ("adjacent-widths", 0.0, math.nextafter(2.0**-500, math.inf), 2.0**-500),
+        ("absolute-logs-overflow", 1e160, 1.1e-161, 1e-161),
+    )
+    rows = []
+    for label, anchor, numerator, denominator in cases:
+        a = mp.mpf(anchor)
+
+        def local_mass(width, a=a):
+            h = mp.mpf(width)
+            return h * mp.quad(lambda u: mp.exp(-(h * u) * (a + h * u / 2)), [0, 1])
+
+        target = mp.log(local_mass(numerator) / local_mass(denominator))
+        result = window_log_mass_ratio_from_width(anchor, numerator, denominator)
+        full_logs = window_moments_from_width(anchor, [numerator, denominator]).log_mass
+        difference = None
+        if np.all(np.isfinite(full_logs)):
+            difference = float(full_logs[0]) - float(full_logs[1])
+        rows.append(
+            {
+                "case_id": label,
+                "anchor": anchor,
+                "numerator_width": numerator,
+                "denominator_width": denominator,
+                "reference_log_ratio": mp.nstr(target, REFERENCE_EXPORT_DIGITS),
+                "reported_log_ratio": float(result),
+                "difference_of_absolute_logs": difference,
+                "ratio_abs_error": error_abs(float(result), target),
+            }
+        )
+    return rows
+
+
 def tolerance_study():
     sloped = Case.endpoints("sloped-tail", "tolerance", 8, 8.1)
     near_limit = Case.endpoints("near-density-limit", "tolerance", 0, math.sqrt(2) * (1 - 1e-12))
@@ -250,7 +292,9 @@ def tolerance_study():
     rows = []
     for case in (sloped, near_limit, narrow):
         target = reference(case)[2]
-        for tolerance in (1e-3, 1e-6, 1e-9, 1e-12, 1e-15, 1e-18, 1e-24):
+        a, b, _, mode = mp_input(case)
+        exact_drop = (max(a * a, b * b) - mode * mode) / 2
+        for tolerance in (1e-3, 1e-6, 1e-9, 1e-12, 2e-13, 1e-15, 1e-18, 1e-24):
             result = case.moments(rtol=tolerance)
             rel_bound = float(result.variance_quadrature_rel_bound)
             order = int(result.order)
@@ -258,6 +302,12 @@ def tolerance_study():
             if order > 2:
                 previous = case.moments(order=order - 1)
                 assert float(previous.variance_quadrature_rel_bound) > tolerance
+            refined_order = next(
+                n
+                for n in range(2, 65)
+                if refined_variance_bound(exact_drop, n) <= mp.mpf(tolerance)
+            )
+            refined_result = case.moments(order=refined_order)
             rows.append(
                 {
                     "case_id": case.case_id,
@@ -267,6 +317,13 @@ def tolerance_study():
                     "package_relative_bound": rel_bound,
                     "binary64_relative_error_total": error_relative(
                         float(result.variance_u), target
+                    ),
+                    "refined_normalizer_order": refined_order,
+                    "refined_normalizer_bound": float(
+                        refined_variance_bound(exact_drop, refined_order)
+                    ),
+                    "refined_order_binary64_relative_error": error_relative(
+                        float(refined_result.variance_u), target
                     ),
                 }
             )
@@ -298,6 +355,7 @@ def native_data(cases, use_native, strict):
     methods = {"scipy": list(zip(means, variances, masses, strict=True))}
     provenance = {
         "scipy": scipy.__version__,
+        "scipy_truncate": None,
         "mpmath": mp.__version__,
         "numpy": np.__version__,
         "r": None,
@@ -305,6 +363,12 @@ def native_data(cases, use_native, strict):
         "apache": None,
     }
     statuses = {}
+    if hasattr(stats, "truncate") and hasattr(stats, "Normal"):
+        truncate_mean, truncate_var = scipy_truncate_moments(a, b)
+        methods["scipy_truncate"] = list(
+            zip(truncate_mean, truncate_var, [None] * len(a), strict=True)
+        )
+        provenance["scipy_truncate"] = scipy.__version__
     if use_native and r_available():
         means, variances, provenance["r"] = r_moments(a, b)
         methods["r"] = list(zip(means, variances, [None] * len(means), strict=True))
@@ -318,7 +382,7 @@ def native_data(cases, use_native, strict):
         means, variances, masses, statuses["apache"], version = apache_moments(a, b)
         provenance["apache"] = {"distribution": "1.3", "java": version}
         methods["apache"] = list(zip(means, variances, masses, strict=True))
-    if strict and len(methods) != 4:
+    if strict and not {"r", "stable", "apache"}.issubset(methods):
         missing = sorted({"r", "stable", "apache"} - methods.keys())
         raise RuntimeError(f"Native comparisons unavailable: {', '.join(missing)}")
     return indices, methods, statuses, provenance
@@ -414,7 +478,7 @@ def accuracy_rows(cases, native, strict):
             quadpack.variance,
             ref,
         )
-        for prefix in ("scipy", "r", "stable", "apache"):
+        for prefix in ("scipy", "scipy_truncate", "r", "stable", "apache"):
             position = positions.get(index)
             if position is not None and prefix in data:
                 add_metrics(row, prefix, *external_metrics(case, data[prefix][position]), ref)
@@ -574,7 +638,7 @@ def summary(rows, provenance):
     grid = [row for row in rows if row["grid"] == "yes"]
     showcase = next(row for row in grid if row["a"] == 40 and row["nominal_width"] == 1e-6)
     lead = next(row for row in grid if row["a"] == 8 and row["nominal_width"] == 0.1)
-    methods = ("package", "quadpack", "scipy", "r", "stable", "apache")
+    methods = ("package", "quadpack", "scipy", "scipy_truncate", "r", "stable", "apache")
     invalid = {}
     unusable = {}
     failures = {}
@@ -609,6 +673,7 @@ def summary(rows, provenance):
         "grid_unusable_variance_outcomes": unusable,
         "grid_variance_failure_breakdown": failures,
         "grid_impossible_scipy_variances": invalid["scipy"],
+        "grid_impossible_scipy_truncate_variances": invalid["scipy_truncate"],
         "grid_impossible_r_variances": invalid["r"],
         "grid_variance_max_relative_error_window": max(
             row["package_variance_rel_error"] for row in grid
@@ -642,6 +707,7 @@ def main():
         domains = domain_cases()
         definitions = input_definitions()
         tolerances = tolerance_study()
+        ratios = mass_ratio_study()
         results["headline_input_definition_relative_variance_difference"] = definitions[1][
             "relative_variance_difference_from_nominal_decimal"
         ]
@@ -654,6 +720,7 @@ def main():
     write_csv("domain_cases.csv", domains)
     write_csv("input_definitions.csv", definitions)
     write_csv("tolerance_study.csv", tolerances)
+    write_csv("mass_ratio.csv", ratios)
     text = json.dumps(results, indent=2, allow_nan=False) + "\n"
     (HERE / "summary.json").write_text(text, encoding="utf-8")
     print(f"{len(rows)} accuracy rows, {len(study)} bound-study rows, {len(domains)} domain rows")

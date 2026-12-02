@@ -5,7 +5,12 @@
   const data = globalThis.GaussianWindowGrid;
   const byId = id => document.getElementById(id);
 
-  const implementations = { scipy: "SciPy", r: "R truncnorm", window: "Gaussian Window" };
+  const implementations = {
+    scipy: "scipy.stats.truncnorm.stats",
+    scipy_truncate: "scipy.stats.truncate(Normal())",
+    r: "R truncnorm",
+    window: "Gaussian Window",
+  };
   const metrics = {
     variance: { label: "Conditional variance", threshold: 0.01, thresholdLabel: "1% relative error" },
     log_mass: { label: "Log interval mass", threshold: 1e-8, thresholdLabel: "10⁻⁸ absolute error" },
@@ -14,7 +19,9 @@
   const shapes = {
     close: "M -2.3 0 a 2.3 2.3 0 1 0 4.6 0 a 2.3 2.3 0 1 0 -4.6 0",
     large: "M 0 -4 L 4 0 L 0 4 L -4 0 Z",
-    invalid: "M -4 -4 L 4 4 M -4 4 L 4 -4",
+    above: "M -4 3.5 L 0 -4 L 4 3.5 Z",
+    nonpositive: "M -4 -4 L 4 4 M -4 4 L 4 -4",
+    nonfinite: "M -3.5 -3.5 h 7 v 7 h -7 Z",
     unavailable: "M -4 0 L 4 0",
   };
   const bits = new DataView(new ArrayBuffer(8));
@@ -56,13 +63,22 @@
   const chart = byId("chart");
   const chartFrame = chart.parentElement;
   const widthInput = byId("window-width");
-  const estimateInput = byId("estimate");
+  const estimateInputs = [...byId("estimate").querySelectorAll("input")];
   const methodInput = byId("implementation");
   const hasR = data.rows.some(row => row.r.variance !== null);
+  const hasTruncate = data.rows.some(row => row.scipy_truncate?.variance != null);
   methodInput.querySelector('[value="r"]').hidden = !hasR;
+  methodInput.querySelector('[value="scipy_truncate"]').hidden = !hasTruncate;
   let method = "scipy";
   let metric = "variance";
   let selected = grid.get(keyOf(40, 1e-6));
+
+  function methodName(key) {
+    if (key === "scipy" && metric === "log_mass") return "SciPy normal log tails";
+    if (key === "scipy_truncate" && metric === "variance") return implementations[key] + ".variance()";
+    if (key === "scipy_truncate" && metric === "mean_u") return implementations[key] + ".mean()";
+    return implementations[key];
+  }
 
   function toScientific(value, digits = 3) {
     const [digitsText, exponent] = value.toExponential(digits).split("e");
@@ -133,14 +149,21 @@
     return Number(difference) / Number(scale);
   }
 
-  function varianceImpossible(value, ceiling) {
-    return value !== null && (!Number.isFinite(value) || value <= 0 || value > ceiling);
+  function varianceFailure(value, ceiling) {
+    if (value == null) return null;
+    if (!Number.isFinite(value)) return "nonfinite";
+    if (value <= 0) return "nonpositive";
+    return value > ceiling ? "above" : null;
   }
 
   function cellBand(row) {
-    const value = row[method][metric];
-    if (metric === "variance" && varianceImpossible(value, row.varianceCeiling)) return "invalid";
-    if (!Number.isFinite(value)) return "unavailable";
+    const value = row[method]?.[metric];
+    if (value == null) return "unavailable";
+    if (metric === "variance") {
+      const failure = varianceFailure(value, row.varianceCeiling);
+      if (failure) return failure;
+    }
+    if (!Number.isFinite(value)) return "nonfinite";
     return displayedError(value, row) >= metrics[metric].threshold ? "large" : "close";
   }
 
@@ -149,25 +172,29 @@
     return {
       close: `error below ${thresholdLabel}`,
       large: `error at or above ${thresholdLabel}`,
-      invalid: "impossible variance",
+      above: "variance above the ceiling",
+      nonpositive: "nonpositive variance",
+      nonfinite: "nonfinite estimate",
       unavailable: "estimate unavailable",
     };
   }
 
   function renderDetails() {
     const interval = `[${selected.a}, ${selected.b}]`;
-    const name = implementations[method];
-    const value = selected[method][metric];
+    const name = methodName(method);
+    const value = selected[method]?.[metric] ?? null;
     const state = cellBand(selected);
     const label = metrics[metric].label.toLowerCase();
     const valueLabel = formatValue(value, metric === "variance" ? 3 : 7);
     let finding;
     if (state === "unavailable") {
-      finding = `${name} has no finite ${label} in this comparison`;
-    } else if (state === "invalid" && Number.isFinite(value) && value > selected.varianceCeiling) {
-      finding = `${name} gives a variance of ${valueLabel}, which is ${formatValue(value / selected.varianceCeiling, 2)} times the ceiling of ${formatValue(selected.varianceCeiling)}`;
-    } else if (state === "invalid") {
-      finding = `${name} gives a ${Number.isFinite(value) ? "nonpositive" : "nonfinite"} variance`;
+      finding = `this comparison provides no ${label} estimate for ${name}`;
+    } else if (state === "above") {
+      finding = `${name} gives ${valueLabel}, or ${formatValue(value / selected.varianceCeiling, 2)} times the ${formatValue(selected.varianceCeiling)} variance ceiling`;
+    } else if (state === "nonpositive") {
+      finding = `${name} gives a nonpositive variance of ${valueLabel}`;
+    } else if (state === "nonfinite") {
+      finding = `${name} gives a nonfinite ${label} estimate`;
     } else {
       const error = displayedError(value, selected);
       const errorLabel = metric === "variance"
@@ -182,8 +209,9 @@
     const measurements = [
       ...(metric === "variance" ? [["Variance ceiling", selected.varianceCeiling]] : []),
       ["High-precision reference (rounded)", selected.reference[metric]],
-      ...Object.entries(implementations).filter(([id]) => id !== "r" || hasR)
-        .map(([id, caption]) => [caption, selected[id][metric]]),
+      ...Object.keys(implementations)
+        .filter(id => (id !== "r" || hasR) && (id !== "scipy_truncate" || hasTruncate))
+        .map(id => [methodName(id), selected[id]?.[metric] ?? null]),
     ];
     byId("case-values").innerHTML = measurements.map(([caption, number]) =>
       `<tr><td>${caption}</td><td>${formatValue(number, metric === "variance" ? 3 : 7)}</td></tr>`
@@ -206,38 +234,23 @@
 
   function renderGrid() {
     const legend = legendDescriptions();
-    let close = 0;
-    let unavailableCount = 0;
-    let aboveCeiling = 0;
+    const counts = {};
     for (const [key, { button, marker, title }] of tiles) {
       const row = grid.get(key);
       const state = cellBand(row);
       const active = row === selected;
-      if (state === "close") close += 1;
-      if (state === "unavailable") unavailableCount += 1;
-      if (metric === "variance" && Number.isFinite(row[method].variance)
-          && row[method].variance > row.varianceCeiling) aboveCeiling += 1;
+      counts[state] = (counts[state] ?? 0) + 1;
       button.dataset.band = state;
       marker.setAttribute("d", shapes[state]);
       button.setAttribute("aria-pressed", String(active));
       button.setAttribute("tabindex", active ? "0" : "-1");
-      const description = `${implementations[method]}, ${metrics[metric].label}, lower endpoint ${row.a}, nominal width ${row.nominalWidth}, ${legend[state]}`;
+      const description = `${methodName(method)}, ${metrics[metric].label}, lower endpoint ${row.a}, nominal width ${row.nominalWidth}, ${legend[state]}`;
       button.setAttribute("aria-label", description);
       title.textContent = description;
     }
-    const name = implementations[method];
-    const label = metrics[metric].label.toLowerCase();
-    const total = tiles.size;
-    let finding;
-    if (aboveCeiling > 0) {
-      finding = `${name} returned ${aboveCeiling} ${aboveCeiling === 1 ? "variance" : "variances"} above the ceiling.`;
-    } else if (unavailableCount === total) {
-      finding = `${name} gave no finite ${label} estimates in ${total} windows.`;
-    } else {
-      const target = metric === "variance" ? "1%" : "10⁻⁸";
-      finding = `${name} estimated ${label} within ${target} of the reference in ${close} of ${total} windows.`;
-    }
-    byId("figure-title").textContent = finding;
+    byId("figure-title").textContent = `${metrics[metric].label} error across the grid`;
+    methodInput.querySelector('[value="scipy"]').textContent =
+      metric === "log_mass" ? "SciPy normal log tails" : "SciPy truncnorm.stats";
     widthInput.min = String(widths.findIndex(width => grid.has(keyOf(selected.a, width))));
     widthInput.value = String(widths.indexOf(selected.nominalWidth));
     const width = widthLabel(selected.nominalWidth);
@@ -247,15 +260,17 @@
     const selectedPrefix = chart.dataset.compact === "true" ? "" : "Selected window ";
     byId("plot-selection").textContent = `${selectedPrefix}[${selected.a}, ${selected.b}]`;
     const { thresholdLabel } = metrics[metric];
-    const marks = [["•", `< ${thresholdLabel}`], ["◆", `≥ ${thresholdLabel}`]];
-    if (metric === "variance") marks.push(["×", "Nonpositive, nonfinite, or above width²/4"]);
-    if (unavailableCount > 0) marks.push(["—", "No finite estimate"]);
-    byId("legend").replaceChildren(...marks.map(([symbol, label]) => {
+    const marks = [
+      ["close", "•", `< ${thresholdLabel}`], ["large", "◆", `≥ ${thresholdLabel}`],
+      ["above", "▲", "Above width²/4"], ["nonpositive", "×", "Nonpositive"],
+      ["nonfinite", "□", "Nonfinite"], ["unavailable", "—", "Unavailable"],
+    ];
+    byId("legend").replaceChildren(...marks.filter(([key]) => counts[key]).map(([key, symbol, label]) => {
       const item = document.createElement("span");
       const mark = document.createElement("strong");
       mark.setAttribute("aria-hidden", "true");
       mark.textContent = symbol;
-      item.append(mark, label);
+      item.append(mark, `${label} (${counts[key]})`);
       return item;
     }));
     renderDetails();
@@ -291,14 +306,22 @@
     }
   }
 
-  const impossibleCount = data.rows.filter(row => varianceImpossible(row.scipy.variance, row.varianceCeiling)).length;
-  const findingCount = `${impossibleCount} of ${data.rows.length}`;
-  byId("headline-count").textContent = findingCount;
-  byId("grid-description").textContent = `Figure 1. Errors against a ${data.referencePrecision}-digit reference at the represented endpoints.`;
-  byId("validation-caption").textContent = `Table 1. Maximum error against the ${data.referencePrecision}-digit reference across the ${data.rows.length} synthetic stress windows.`;
+  const failures = data.rows.map(row => varianceFailure(row.scipy.variance, row.varianceCeiling));
+  byId("headline-count").textContent = `${failures.filter(Boolean).length} of ${data.rows.length}`;
+  const above = failures.filter(failure => failure === "above").length;
+  const nonpositive = failures.filter(failure => failure === "nonpositive").length;
+  const nonfinite = failures.filter(failure => failure === "nonfinite").length;
+  const breakdown = `${above} variances exceeded the ceiling and ${nonpositive} were nonpositive`;
+  byId("headline-breakdown").textContent = nonfinite
+    ? `${above} variances exceeded the ceiling, ${nonpositive} were nonpositive, and ${nonfinite} were nonfinite`
+    : breakdown;
+  const workingPrecision = `${data.referencePrecision} decimal digits of working precision`;
+  byId("grid-description").textContent = `Figure 1. Errors at the represented endpoints against reference values computed with ${workingPrecision}.`;
+  byId("validation-caption").textContent = `Table 1. Maximum errors across ${data.rows.length} windows. Reference values used ${workingPrecision}.`;
   const tableMethods = [
     ["package", "Gaussian Window"], ["quadpack", "Adaptive quadrature"],
-    ["scipy", "SciPy"], ["r", "R truncnorm"],
+    ["scipy", implementations.scipy], ["scipy_truncate", implementations.scipy_truncate],
+    ["r", implementations.r],
   ];
   const summaries = ["log_mass_abs_error", "mean_u_abs_error", "variance_u_rel_error"];
   for (const [key, label] of tableMethods) {
@@ -372,10 +395,12 @@
       tiles.get(keyOf(selected.a, selected.nominalWidth)).button.focus({ preventScroll: true });
     }
   }
-  estimateInput.addEventListener("change", () => {
-    metric = estimateInput.value;
-    renderGrid();
-  });
+  for (const input of estimateInputs) {
+    input.addEventListener("change", () => {
+      metric = input.value;
+      renderGrid();
+    });
+  }
   methodInput.addEventListener("change", () => {
     method = methodInput.value;
     renderGrid();
@@ -385,7 +410,8 @@
   });
   byId("sloped-window").addEventListener("click", () => {
     const sloped = grid.get(keyOf(8, 0.1));
-    metric = estimateInput.value = "variance";
+    metric = "variance";
+    estimateInputs.find(input => input.value === metric).checked = true;
     method = methodInput.value = sloped.r.variance === null ? "scipy" : "r";
     selectRow(sloped, true);
   });
@@ -465,12 +491,13 @@
   function gridCsv(rows) {
     const columns = ["a", "b", "nominal_width", "represented_width", "variance_ceiling"];
     const series = ["reference", "scipy", "r", "window"];
+    if (hasTruncate) series.push("scipy_truncate");
     const quantities = Object.keys(metrics);
     const header = columns.concat(series.flatMap(impl => quantities.map(name => `${impl}_${name}`)));
     const values = rows.map(row => {
       const values = [row.a, row.b, row.nominalWidth, row.width, row.varianceCeiling];
       values.push(...series.flatMap(impl => quantities.map(name =>
-        impl === "reference" ? row.referenceDecimal[name] : row[impl][name])));
+        impl === "reference" ? row.referenceDecimal[name] : row[impl]?.[name])));
       return values;
     });
     return csvRecords(header, values);

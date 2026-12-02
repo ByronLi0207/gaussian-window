@@ -2,6 +2,10 @@
 
 ## Unreleased
 
+- Reject masked array-provider outputs and time-valued coordinates. Refine natural variance at its least-subnormal rounding boundary.
+- Screen exact batch tolerance comparisons to critical windows and add stable common-anchor log mass ratios.
+- Distinguish the two SciPy moment interfaces. Add uniform and linear-tilt inference controls and compute the selected-weather score in a common local coordinate.
+- Establish the portable default snapshot, native comparison evidence, and artifact checksums. Explain the 64-node budget and the reference working precision in the browser.
 - Correct original-scale midpoint rounding on adjacent endpoints and at subnormal widths. Validate masked inputs inside sequence containers before conversion.
 - Resolve the mode in steep-tail validation integrals, preserve tiny crossing log masses, and require complete output in empirical benchmark gates.
 - Add a mixed-domain holdout, equal-output timing and an observed floating-point error budget.

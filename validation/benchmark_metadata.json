@@ -163,16 +163,8 @@
   "adaptive_epsabs_and_epsrel": 2e-14,
   "vector_adaptive_error_norm": "max",
   "native": {
-    "r": "R 4.5.2; truncnorm 1.0.9",
-    "apache": {
-      "distribution": "1.3",
-      "java": "21.0.9+10-LTS"
-    },
-    "stable": {
-      "stable_trunc_gaussian": "1.3.9",
-      "torch": "2.15.0",
-      "device": "cpu",
-      "dtype": "float64"
-    }
+    "r": null,
+    "apache": null,
+    "stable": null
   }
 }

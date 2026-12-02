@@ -12,9 +12,9 @@ export VECLIB_MAXIMUM_THREADS := 1
 
 RUN := uv run --locked --all-groups --no-sync
 PY := $(RUN) python
-COMPARATORS ?=
+COMPARATORS ?= --core-only
 
-.PHONY: all all-native deps checks build figures
+.PHONY: all all-native deps checks build figures verify-artifacts record-artifacts
 
 all: deps
 	$(PY) validation/fetch_weather.py
@@ -33,6 +33,15 @@ figures: deps
 all-native: deps
 	$(PY) validation/setup_native.py r torch apache
 	$(MAKE) all COMPARATORS=--native
+	mkdir -p validation/native
+	cp validation/accuracy.csv validation/summary.json validation/benchmark.csv \
+		validation/benchmark_repetitions.csv validation/benchmark_metadata.json validation/native/
+
+verify-artifacts:
+	python3 validation/artifacts.py
+
+record-artifacts:
+	python3 validation/artifacts.py --write
 
 deps:
 	mkdir -p "$(TMPDIR)" "$(MPLCONFIGDIR)"

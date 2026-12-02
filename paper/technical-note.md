@@ -79,7 +79,11 @@ The same study measures a floating-point error budget by evaluating the stored b
 
 The endpoint API converts $a$ and $b$ to binary64 and takes those two represented endpoints as its input definition. The width API uses the real sum $a+h$ of the two independently represented inputs as the conceptual upper endpoint. It can retain an interval whose upper endpoint would round back to the anchor. The [input comparison](../validation/input_definitions.csv) measures the difference between exact decimal endpoints and their binary64 versions. The [accuracy table](../validation/accuracy.csv) compares methods at matched binary inputs. Absolute log-mass error, absolute local-mean error, and relative variance error describe different scales and are reported separately.
 
-An unrepresentable original-scale variance can round to zero even though the log variance and local variance remain useful. A conditional mean can round to an endpoint. At extremely large anchors, even the logarithm of the mass can exceed the finite binary64 range in magnitude and the result is negative infinity. The operating domain is enforced for every interval in a broadcast call.
+An unrepresentable original-scale variance can round to zero even though the log variance and local variance remain useful. Near a subnormal halfway point, a higher-precision local tilt calculation refines the rounding of the original-scale variance. On that width scale the omitted quadratic exponent lies below the refinement's working precision. The local moments remain the quadrature outputs. A conditional mean can round to an endpoint. At extremely large anchors, even the logarithm of the mass can exceed the finite binary64 range in magnitude and the result is negative infinity. The operating domain is enforced for every interval in a broadcast call.
+
+### Log probability ratios under a shared anchor
+
+With positive width $h$, the mass written at lower anchor $a$ is $\phi(a)hJ_a(h)$, where $J_a(h)=\int_0^1\exp(-ahu-h^2u^2/2)\,du$. The log ratio for two widths therefore uses $\log(h_1/h_0)+\log(J_a(h_1)/J_a(h_0))$. The implementation factors the exponent difference as $-(h_1-h_0)[au+(h_1+h_0)u^2/2]$, and obtains the change relative to the denominator integral with `expm1` and `log1p`. This avoids subtracting absolute log masses and preserves nearby width differences. [Ratio experiment](../validation/mass_ratio.csv)
 
 ## Likelihood curvature for selected and rounded observations
 

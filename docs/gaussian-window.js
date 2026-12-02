@@ -170,6 +170,52 @@
     return roundDyadic(midpoint < 0n ? midpoint + displacement : midpoint - displacement, exponent);
   }
 
+  function refineSubnormalVariance(anchor, width) {
+    // At these widths the quadratic term is beneath the fixed-point
+    // resolution. Integrate the remaining linear tilt on the unit interval.
+    const scale = 1n << 160n;
+    const [aSignificand, aExponent] = binaryParts(anchor);
+    const [hSignificand, hExponent] = binaryParts(width);
+    const tiltExponent = aExponent + hExponent + 160;
+    const product = aSignificand * hSignificand;
+    const tilt = tiltExponent >= 0
+      ? product << BigInt(tiltExponent)
+      : product / (1n << BigInt(-tiltExponent));
+    let term = scale;
+    let mass = 0n;
+    let first = 0n;
+    let second = 0n;
+    for (let j = 0n; j < 64n && term !== 0n; j++) {
+      mass += term / (j + 1n);
+      first += term / (j + 2n);
+      second += term / (j + 3n);
+      term = -tilt * term / (scale * (j + 1n));
+    }
+    let numerator = (mass * second - first * first) * hSignificand * hSignificand;
+    let denominator = mass * mass;
+    const exponent = 2 * hExponent + 1074;
+    if (exponent >= 0) numerator <<= BigInt(exponent);
+    else denominator <<= BigInt(-exponent);
+    let units = numerator / denominator;
+    const twiceRemainder = 2n * (numerator % denominator);
+    if (twiceRemainder > denominator
+        || (twiceRemainder === denominator && units % 2n !== 0n)) units++;
+    return Number(units) * Number.MIN_VALUE;
+  }
+
+  function naturalVariance(anchor, width, local) {
+    const variance = width * (width * local);
+    if (variance <= MIN_NORMAL && width < 2 ** -500) {
+      const scaledWidth = width * 2 ** 537;
+      const units = scaledWidth * (scaledWidth * local);
+      const guard = 64 * Number.EPSILON * Math.max(1, units);
+      if (Math.abs(units - Math.floor(units) - 0.5) <= guard) {
+        return refineSubnormalVariance(anchor, width);
+      }
+    }
+    return variance;
+  }
+
   function evaluate(a, second, fromWidth, { rtol = 1e-12, order = null } = {}) {
     const finite = Number.isFinite(a) && Number.isFinite(second);
     if (fromWidth && !(finite && second > 0)) {
@@ -246,7 +292,7 @@
       width,
       mean,
       mean_u: meanU,
-      variance: width * (width * varianceU),
+      variance: naturalVariance(a, width, varianceU),
       variance_u: varianceU,
       log_variance: logVariance,
       log_mass: -(0.5 * massAnchor) * massAnchor + logMassOffset,

@@ -5,6 +5,7 @@ import operator
 from collections import UserString
 from collections.abc import Iterable, Sequence
 from dataclasses import dataclass
+from datetime import date, timedelta
 from fractions import Fraction
 from functools import lru_cache
 from itertools import islice
@@ -40,7 +41,9 @@ class WindowMoments:
     to that verified tolerance. The natural logarithms retain
     both bounds even when their ordinary values underflow to zero. The
     absolute bound can underflow even if variance and the relative bound
-    are representable. ``log_density_drop`` is the maximum log density
+    are representable. Near a subnormal rounding boundary, the natural-scale
+    variance is refined separately from the local quadrature. ``log_density_drop``
+    is the maximum log density
     minus the minimum log density on the window.
     """
 
@@ -78,6 +81,8 @@ def _validate_array_contents(value: object, name: str) -> None:
         if isinstance(candidate, np.ndarray):
             if np.ma.is_masked(candidate):
                 raise ValueError(f"{name} must not contain masked values")
+            if candidate.dtype.kind in "Mm":
+                raise ValueError(f"{name} must not contain datetime or timedelta values")
             if np.iscomplexobj(candidate):
                 raise ValueError(f"{name} must be real")
             if candidate.dtype.kind != "O":
@@ -88,9 +93,23 @@ def _validate_array_contents(value: object, name: str) -> None:
         ):
             children = islice(candidate, len(candidate))
         else:
+            if isinstance(candidate, (date, timedelta, np.datetime64, np.timedelta64)):
+                raise ValueError(f"{name} must not contain datetime or timedelta values")  # noqa: TRY004
             if isinstance(candidate, (complex, np.complexfloating)):
                 # Complex inputs use the same public error as complex arrays.
                 raise ValueError(f"{name} must be real")  # noqa: TRY004
+            if (
+                id(candidate) not in seen
+                and not isinstance(candidate, np.generic)
+                and hasattr(candidate, "__array__")
+            ):
+                seen.add(id(candidate))
+                try:
+                    pending.append(np.asanyarray(candidate))
+                except (TypeError, ValueError, OverflowError) as exc:
+                    raise ValueError(
+                        f"{name} must be convertible to a real binary64 array"
+                    ) from exc
             continue
         if id(candidate) not in seen:
             seen.add(id(candidate))
@@ -103,7 +122,7 @@ def _array(value: npt.ArrayLike, name: str) -> _FloatArray:
         _validate_array_contents(value, name)
     message = f"{name} must be convertible to a real binary64 array"
     try:
-        array = np.asarray(value)
+        array = np.asanyarray(value)
     except (TypeError, ValueError, OverflowError) as exc:
         raise ValueError(message) from exc
     _validate_array_contents(array, name)
@@ -168,6 +187,18 @@ def _exact_bound_fits(drop: Fraction, order: int, tolerance: Fraction) -> bool:
     return False  # An unresolved comparison cannot certify that this order fits.
 
 
+def _exact_maximum_drop(
+    a: _FloatArray, second: _FloatArray, drops: _FloatArray, maximum: float, from_width: bool
+) -> Fraction:
+    # The rounded drop uses a short sequence of nonnegative products and
+    # sums. Allow for roundoff on both a candidate and the largest estimate,
+    # including absolute error from subnormal operations. Keep all ties.
+    radius = 64.0 * _F64.eps * maximum + 32.0 * _F64.smallest_subnormal
+    possible = np.flatnonzero(drops >= maximum - radius)
+    pairs = {(float(a.flat[i]), float(second.flat[i])) for i in possible}
+    return max(_exact_density_drop(left, right, from_width) for left, right in pairs)
+
+
 def _select_order(
     drop: _FloatArray,
     log_drop: _FloatArray,
@@ -181,10 +212,10 @@ def _select_order(
     if np.ma.is_masked(rtol):
         raise ValueError(message)
     try:
-        tolerance = np.asarray(rtol)
+        tolerance = np.asanyarray(rtol)
     except (TypeError, ValueError, OverflowError) as exc:
         raise ValueError(message) from exc
-    if tolerance.ndim != 0 or tolerance.dtype.kind not in "fiu":
+    if tolerance.ndim != 0 or tolerance.dtype.kind not in "fiu" or np.ma.is_masked(tolerance):
         raise ValueError(message)
     tolerance_f64 = float(tolerance)
     if not 0.0 < tolerance_f64 <= 1.0:
@@ -213,10 +244,7 @@ def _select_order(
             return chosen, False
         if estimate <= log_target + guard:
             if exact_drop is None:
-                exact_drop = max(
-                    _exact_density_drop(float(left), float(right), from_width)
-                    for left, right in zip(a.flat, second.flat, strict=True)
-                )
+                exact_drop = _exact_maximum_drop(a, second, drop, max_drop, from_width)
             if _exact_bound_fits(exact_drop, chosen, Fraction(tolerance_f64)):
                 return chosen, True
     raise ValueError(f"rtol cannot be reached with at most {_MAX_ORDER} nodes")
@@ -255,6 +283,43 @@ def _restore_midpoint_mean(
         if 2 * midpoint == Fraction(nearest) + Fraction(toward_zero):
             return toward_zero
     return nearest
+
+
+def _trunc_div(numerator: int, denominator: int) -> int:
+    quotient = abs(numerator) // denominator
+    return -quotient if numerator < 0 else quotient
+
+
+def _refine_subnormal_variance(anchor: float, width: float) -> float:
+    # At subnormal variance scales the quadratic exponent is below the
+    # 160-bit working resolution. Integrate the linear tilt's Taylor series
+    # on [0,1] before rounding the result to the subnormal grid.
+    scale = 1 << 160
+    exact_width = Fraction(width)
+    tilt = int(Fraction(anchor) * exact_width * scale)
+    mass = first = second = 0
+    term = scale
+    for index in range(64):
+        mass += _trunc_div(term, index + 1)
+        first += _trunc_div(term, index + 2)
+        second += _trunc_div(term, index + 3)
+        term = _trunc_div(-tilt * term, scale * (index + 1))
+        if term == 0:
+            break
+    local_variance = Fraction(mass * second - first**2, mass**2)
+    return float(exact_width**2 * local_variance)
+
+
+def _natural_variance(a: _FloatArray, width: _FloatArray, local: _FloatArray) -> _FloatArray:
+    variance = np.asarray(width * (width * local))
+    small = np.flatnonzero((variance <= _F64.tiny) & (width < 2.0**-500))
+    if small.size:
+        scaled_width = np.ldexp(width.flat[small], 537)
+        units = scaled_width * (scaled_width * local.flat[small])
+        near_half = abs(units - np.floor(units) - 0.5) <= 64.0 * _F64.eps * np.maximum(1, units)
+        for i in small[near_half]:
+            variance.flat[i] = _refine_subnormal_variance(float(a.flat[i]), float(width.flat[i]))
+    return variance
 
 
 def _evaluate(
@@ -357,7 +422,7 @@ def _evaluate(
     return WindowMoments(
         mean=_value(np.where(symmetric, 0.0, mean)),
         mean_u=_value(mean_u),
-        variance=_value(width * (width * variance_u)),
+        variance=_value(_natural_variance(a, width, variance_u)),
         variance_u=_value(variance_u),
         log_variance=_value(log_variance),
         log_mass=_value(-(0.5 * mode) * mode + log_mass_offset),

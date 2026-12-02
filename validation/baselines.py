@@ -12,6 +12,7 @@ from dataclasses import dataclass
 from functools import lru_cache
 
 import numpy as np
+from scipy import stats
 from scipy.integrate import quad, quad_vec
 from scipy.special import erf, log_ndtr
 from scipy.stats import truncnorm
@@ -178,6 +179,14 @@ def scipy_moments(a, b):
     with warnings.catch_warnings():
         warnings.simplefilter("ignore", RuntimeWarning)
         return truncnorm.stats(a, b, moments="mv")
+
+
+def scipy_truncate_moments(a, b):
+    """Use SciPy's distribution-object interface with its default moment methods."""
+    with warnings.catch_warnings(), np.errstate(all="ignore"):
+        warnings.simplefilter("ignore", RuntimeWarning)
+        window = stats.truncate(stats.Normal(), lb=a, ub=b)
+        return window.mean(), window.variance()
 
 
 def decimal_field(text):

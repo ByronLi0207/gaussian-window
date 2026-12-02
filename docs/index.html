@@ -14,33 +14,31 @@
 </head>
 <body>
   <nav class="topbar" aria-label="Article sections">
-    <div><span class="name">Gaussian Window</span><a href="#stress-test">Error grid</a><a href="#method">Quadrature bound</a><a href="#validation">Accuracy data</a><a href="#calculator">Calculator</a></div>
+    <div><a href="#stress-test">Error grid</a><a href="#method">Quadrature bound</a><a href="#validation">Accuracy data</a><a href="#calculator">Calculator</a></div>
   </nav>
   <main>
     <h1>Gaussian Window: moments of narrow normal intervals</h1>
     <p class="byline">ByronLi0207 · version 0.1.0 · 2 December 2026</p>
-    <p>Gaussian Window computes the log probability mass, conditional mean, and conditional variance of a standard normal confined to a finite interval. On a synthetic stress grid, SciPy returned <strong id="headline-count">60 of 81</strong> variances outside the possible range. In the interval [40, 40.000001], SciPy gave 7.733 × 10<sup>−6</sup>, above the variance ceiling of 2.500 × 10<sup>−13</sup>. Gaussian Window and the high-precision reference both gave 8.333 × 10<sup>−14</sup> to four significant digits.</p>
-    <p>At lower endpoint 40, SciPy's variance lies within the possible range at nominal width 10<sup>−3</sup>, exceeds the ceiling at 10<sup>−4</sup>, and changes sign as the windows narrow further. The ceiling shrinks as the square of the width. Gaussian Window integrates the centered second moment on the unit interval and reports the conditional mean on both scales.</p>
+    <p>A standard normal confined to a window of width <var>h</var> has positive variance at most <var>h</var><sup>2</sup>/4. On a synthetic stress grid, <code>scipy.stats.truncnorm.stats</code> returned a variance outside that range in <strong id="headline-count">60 of 81</strong> windows. Of those, <span id="headline-breakdown">35 variances exceeded the ceiling and 25 were nonpositive</span>.</p>
+    <p>As the interval narrows, the variance can be much smaller than the raw moments used to compute it. This package integrates centered squared deviations on the unit interval and returns the variance, log mass, and mean.</p>
 
     <figure class="wide" id="stress-test" aria-labelledby="figure-title">
-      <h2 class="figure-title" id="figure-title">SciPy returned 35 variances above the ceiling.</h2>
+      <h2 class="figure-title" id="figure-title">Conditional variance error across the grid</h2>
       <div class="controls">
-        <div class="comparison-controls">
-          <label for="estimate">Quantity
-            <select id="estimate">
-              <option value="variance">Conditional variance</option>
-              <option value="log_mass">Log interval mass</option>
-              <option value="mean_u">Normalized mean</option>
-            </select>
-          </label>
-          <label for="implementation">Method
-            <select id="implementation">
-              <option value="scipy">SciPy</option>
-              <option value="r">R truncnorm</option>
-              <option value="window">Gaussian Window</option>
-            </select>
-          </label>
-        </div>
+        <fieldset class="plot-quantity" id="estimate">
+          <legend>Error in</legend>
+          <label><input type="radio" name="plotted-quantity" value="variance" checked>Variance</label>
+          <label><input type="radio" name="plotted-quantity" value="log_mass">Log mass</label>
+          <label><input type="radio" name="plotted-quantity" value="mean_u">Normalized mean</label>
+        </fieldset>
+        <label for="implementation">Numerical method
+          <select id="implementation">
+            <option value="scipy">SciPy truncnorm.stats</option>
+            <option value="scipy_truncate" hidden>SciPy truncate(Normal())</option>
+            <option value="r">R truncnorm</option>
+            <option value="window">Gaussian Window</option>
+          </select>
+        </label>
         <label class="width-control" for="window-width"><span id="width-context">Nominal width at <var>a</var> = 40</span>
           <input id="window-width" type="range" min="0" max="10" step="1" value="5">
           <output id="width-value" for="window-width">10⁻⁶</output>
@@ -53,7 +51,7 @@
       <div id="legend" class="plot-key" role="group" aria-label="Plot marks"></div>
       <p class="readout" id="case" aria-live="polite"></p>
       <figcaption id="chart-caption">
-        <span id="grid-description">Figure 1. Errors across narrow standard-normal intervals against a 110-digit reference.</span>
+        <span id="grid-description">Figure 1. Errors against reference values computed with 110 decimal digits of working precision.</span>
         Blank cells fall outside the supported range. <a href="#grid-values">Selected values and CSV</a>.
         <span class="figure-source">Source: <code>validation/accuracy.csv</code> · ByronLi0207/gaussian-window</span>
       </figcaption>
@@ -79,7 +77,7 @@
         <div>|<var>V</var> − <var>V</var><sub><var>Q</var></sub>| / min(<var>V</var>, <var>V</var><sub><var>Q</var></sub>) ≤ <var>B</var><sub><var>n</var></sub>(<var>M</var>)</div>
         <div>|<var>V</var> − <var>V</var><sub><var>Q</var></sub>| ≤ <var>V</var><sub><var>Q</var></sub> <var>B</var><sub><var>n</var></sub>(<var>M</var>)</div>
       </div>
-      <p>Apply the integral ratio bound to the numerator and the denominator of each centered expectation to obtain a factor of (1 + <var>δ</var>)<sup>2</sup> in both directions. Minimizing over the center preserves the two inequalities. The algorithm uses the smallest order that meets the requested variance tolerance in exact arithmetic.</p>
+      <p>Apply the integral ratio bound to the numerator and the denominator of each centered expectation to obtain a factor of (1 + <var>δ</var>)<sup>2</sup> in both directions. Minimizing over the center preserves the two inequalities. For a requested relative quadrature tolerance in (0, 1], the algorithm selects the smallest order from 2 to 64 that meets the bound. A request that no allowed order can meet is rejected.</p>
     </section>
 
     <section aria-labelledby="validation">
@@ -91,7 +89,7 @@
           <tbody id="validation-results"></tbody>
         </table>
       </div>
-      <p>The browser and Python parity check covers the plotted grid, adjacent binary64 endpoints, explicit widths, and rejected inputs. The table reports errors measured in the validation run. The readout above measures the current browser result against the exported high-precision reference.</p>
+      <p>The browser and Python parity check covers the plotted grid, adjacent binary64 endpoints, explicit widths, and rejected inputs. The working precision describes the reference computation. The table reports the measured errors of each method. The first SciPy row uses <code>scipy.stats.truncnorm.stats</code> for moments and normal log tails for interval mass. The <code>truncate(Normal())</code> row uses that distribution's moment methods.</p>
       <p>Sources: <code>validation/summary.json</code>, <code>validation/accuracy.csv</code>, and <code>validation/demo_parity.csv</code>.</p>
       <h3 id="grid-values">Selected window</h3>
       <div class="table-scroll">
@@ -127,9 +125,10 @@
             <input id="calc-second" type="text" inputmode="decimal" value="40.000001" autocomplete="off" spellcheck="false">
           </label>
           <label for="calc-rtol">Relative quadrature tolerance
-            <input id="calc-rtol" type="text" inputmode="decimal" value="1e-12" autocomplete="off" spellcheck="false">
+            <input id="calc-rtol" type="text" inputmode="decimal" value="1e-12" autocomplete="off" spellcheck="false" aria-describedby="calc-rtol-help">
           </label>
         </div>
+        <p id="calc-rtol-help" class="field-note">Use a tolerance in (0, 1]. The calculation uses at most 64 nodes and rejects requests beyond that limit.</p>
         <button type="submit">Calculate moments</button>
         <p id="calc-error" class="form-error" role="alert"></p>
       </form>
@@ -177,7 +176,7 @@
       <ul>
         <li><a href="https://dlmf.nist.gov/3.5#v">NIST Digital Library of Mathematical Functions, Gauss quadrature</a>.</li>
         <li><a href="https://warrenweckesser.github.io/notes/truncnorm.html">Numerical notes on the truncated standard normal distribution</a>.</li>
-        <li><a href="https://docs.scipy.org/doc/scipy/reference/generated/scipy.stats.truncnorm.html">SciPy truncated normal documentation</a>.</li>
+        <li><a href="https://docs.scipy.org/doc/scipy/reference/generated/scipy.stats.truncnorm.html">SciPy truncnorm.stats documentation</a> and <a href="https://docs.scipy.org/doc/scipy/reference/generated/scipy.stats.truncate.html">SciPy truncate documentation</a>.</li>
         <li><a href="https://cran.r-project.org/package=truncnorm">CRAN truncnorm reference</a>.</li>
       </ul>
     </section>

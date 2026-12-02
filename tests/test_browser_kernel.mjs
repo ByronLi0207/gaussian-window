@@ -76,3 +76,11 @@ test("width input preserves a mean shift even if upper endpoints round equally",
   assert.equal(windowMomentsFromWidth(a, smaller).mean, a);
   assert.equal(windowMomentsFromWidth(a, larger).mean, b);
 });
+
+test("natural variance rounds across the least subnormal threshold", () => {
+  const anchor = 1.150618488497806e+161;
+  const width = 5.499071005120713e-162;
+  const previousWidth = 5.499071005120712e-162;
+  assert.equal(windowMomentsFromWidth(anchor, previousWidth).variance, 0);
+  assert.equal(windowMomentsFromWidth(anchor, width).variance, Number.MIN_VALUE);
+});
