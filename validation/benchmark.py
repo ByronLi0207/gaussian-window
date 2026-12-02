@@ -4,6 +4,7 @@ import argparse
 import csv
 import json
 import platform
+import random
 import statistics
 import sys
 from time import perf_counter_ns
@@ -18,6 +19,7 @@ from baselines import (
     apache_available,
     apache_command,
     apache_moments,
+    fixed_gauss_moments,
     fixed_series_moments,
     r_available,
     r_moments,
@@ -32,6 +34,7 @@ from setup_native import HERE
 from gaussian_window import window_moments
 
 SAMPLES = 7
+BENCHMARK_SEED = 741093
 GRID_SIZE = 81
 BATCH_SIZES = (GRID_SIZE, 4 * GRID_SIZE, 16 * GRID_SIZE)
 EMPIRICAL_TARGETS = {
@@ -41,7 +44,7 @@ EMPIRICAL_TARGETS = {
 }
 FIXED_METHODS = {
     "fixed_gauss": ("nodes", range(2, 25)),
-    "fixed_series": ("degree", range(2, 33)),
+    "fixed_series": ("degree", range(2, 49)),
 }
 VECTOR_FIELDS = (
     "quad_vec_mass_first_status",
@@ -56,7 +59,7 @@ METHOD_OUTPUTS = {
     "scipy": "log_mass,mean,variance",
     "quadpack": "log_mass,local_mean,variance,local_variance",
     "quad_vec": "log_mass,local_mean,variance,local_variance",
-    "fixed_gauss": "log_mass,mean,local_mean,variance,local_variance,log_variance,bounds",
+    "fixed_gauss": "log_mass,local_mean,local_variance",
     "fixed_series": "log_mass,local_mean,local_variance",
     "r": "mean,variance",
     "stable": "log_mass,mean,variance",
@@ -85,17 +88,24 @@ def endpoint_arrays(rows):
     )
 
 
-def sample(function, iterations):
-    outputs = function()
-    for _ in range(2):
-        function()
-    times = []
-    for _ in range(SAMPLES):
-        start = perf_counter_ns()
-        for _ in range(iterations):
+def sample_interleaved(operations, rng):
+    """Warm and measure Python methods in seeded, independently shuffled blocks."""
+    results = {method: ([], function(), []) for method, (function, _) in operations.items()}
+    for function, _ in operations.values():
+        for _ in range(2):
             function()
-        times.append((perf_counter_ns() - start) / iterations)
-    return times, outputs
+    for _ in range(SAMPLES):
+        order = list(operations)
+        rng.shuffle(order)
+        for position, method in enumerate(order, start=1):
+            function, iterations = operations[method]
+            start = perf_counter_ns()
+            for _ in range(iterations):
+                function()
+            measured, _, positions = results[method]
+            measured.append((perf_counter_ns() - start) / iterations)
+            positions.append(position)
+    return results
 
 
 def measured_quality(rows, log_mass, mean_u, variance_u):
@@ -127,17 +137,18 @@ def package_quality(rows, result):
     return measured_quality(rows, result.log_mass, result.mean_u, result.variance_u)
 
 
-def meets_empirical_targets(quality):
+def meets_empirical_targets(quality, windows):
     return all(
-        quality[key] is not None and quality[key] <= target
+        quality[f"finite_{key.removeprefix('max_')}_records"] == windows
+        and quality[key] is not None
+        and quality[key] <= target
         for key, target in EMPIRICAL_TARGETS.items()
     )
 
 
 def fixed_values(method, a, b, resolution):
     if method == "fixed_gauss":
-        result = window_moments(a, b, order=resolution)
-        return result.log_mass, result.mean_u, result.variance_u
+        return fixed_gauss_moments(a, b, resolution)
     return fixed_series_moments(a, b, resolution)
 
 
@@ -145,7 +156,7 @@ def calibrate_fixed_methods():
     calibration = [
         row
         for row in read_accuracy()
-        if row["group"] == "high_drop" and 0 <= float(row["a"]) and float(row["width"]) <= 0.1
+        if row["api"] == "endpoints" and row["group"] in ("high_drop", "crossing")
     ]
     a, b = endpoint_arrays(calibration)
     chosen = {}
@@ -153,7 +164,7 @@ def calibrate_fixed_methods():
     for method, (resolution_kind, candidates) in FIXED_METHODS.items():
         for resolution in candidates:
             quality = measured_quality(calibration, *fixed_values(method, a, b, resolution))
-            passes = meets_empirical_targets(quality)
+            passes = meets_empirical_targets(quality, len(calibration))
             records.append(
                 {
                     "method": method,
@@ -192,7 +203,7 @@ def external_samples(command, a, b, scalar):
     return [float(row[field]) for row in rows], version
 
 
-def timed_workload(rows, scalar, native, strict, stable_moments, fixed_resolutions):
+def timed_workload(rows, scalar, native, strict, stable_moments, fixed_resolutions, rng):
     a, b = endpoint_arrays(rows)
     x, y = (float(a[0]), float(b[0])) if scalar else (a, b)
     width = y - x
@@ -203,34 +214,43 @@ def timed_workload(rows, scalar, native, strict, stable_moments, fixed_resolutio
             return result.log_mass, result.mean_u, result.variance_u, result.variance
         return quadpack_batch(a, b)
 
-    def time_endpoint_method(function, loops):
-        times, outputs = sample(function, loops)
-        return times, endpoint_quality(rows, a, b, *outputs)
-
-    times, result = sample(lambda: window_moments(x, y), 350 if scalar else 45)
-    timed = {"package": (times, package_quality(rows, result))}
-    timed["scipy"] = time_endpoint_method(lambda: scipy_values(x, y), 120 if scalar else 3)
-    times, outputs = sample(quadpack_values, 120 if scalar else 3)
-    timed["quadpack"] = times, measured_quality(rows, *outputs[:3])
+    operations = {
+        "package": (lambda: window_moments(x, y), 350 if scalar else 45),
+        "scipy": (lambda: scipy_values(x, y), 120 if scalar else 3),
+        "quadpack": (quadpack_values, 120 if scalar else 3),
+    }
     for method, resolution in fixed_resolutions.items():
-        times, outputs = sample(
+        operations[method] = (
             lambda method=method, resolution=resolution: fixed_values(method, x, y, resolution),
             120 if scalar else 30,
         )
-        quality = measured_quality(rows, *outputs)
-        if not meets_empirical_targets(quality):
-            raise ArithmeticError(f"Calibrated {method} did not meet targets on the timed windows")
-        timed[method] = times, quality
     if not scalar:
-        times, (outputs, diagnostics) = sample(lambda: adaptive_batch_moments(a, b), 15)
-        timed["quad_vec"] = times, {**measured_quality(rows, *outputs[:3]), **diagnostics}
-    native_info = {"r": None, "apache": None}
+        operations["quad_vec"] = (lambda: adaptive_batch_moments(a, b), 15)
     if stable_moments is not None:
-        timed["stable"] = time_endpoint_method(lambda: stable_moments(x, y), 75 if scalar else 20)
+        operations["stable"] = (lambda: stable_moments(x, y), 75 if scalar else 20)
         if scalar:
-            timed["stable_seq"] = time_endpoint_method(
-                lambda: stable_moments(x, y, scalar=True), 75
-            )
+            operations["stable_seq"] = (lambda: stable_moments(x, y, scalar=True), 75)
+
+    measured = sample_interleaved(operations, rng)
+    timed = {}
+    for method, (times, values, positions) in measured.items():
+        if method == "package":
+            package_order = int(values.order)
+            quality = package_quality(rows, values)
+        elif method == "quad_vec":
+            outputs, diagnostics = values
+            quality = {**measured_quality(rows, *outputs[:3]), **diagnostics}
+        elif method == "quadpack" or method in fixed_resolutions:
+            quality = measured_quality(rows, *values[:3])
+            if method in fixed_resolutions and not meets_empirical_targets(quality, len(rows)):
+                raise ArithmeticError(
+                    f"Calibrated {method} did not meet targets on the timed windows"
+                )
+        else:
+            quality = endpoint_quality(rows, a, b, *values)
+        timed[method] = times, quality, positions
+
+    native_info = {"r": None, "apache": None}
     if native and r_available():
         command = [
             "Rscript",
@@ -242,17 +262,21 @@ def timed_workload(rows, scalar, native, strict, stable_moments, fixed_resolutio
         ]
         times, native_info["r"] = external_samples(command, a, b, scalar)
         mean, variance, _version = r_moments(a, b)
-        timed["r"] = times, endpoint_quality(rows, a, b, mean, variance, None)
+        timed["r"] = times, endpoint_quality(rows, a, b, mean, variance, None), [None] * SAMPLES
     if native and apache_available():
         times, version = external_samples(
             [*apache_command(), "--benchmark", str(SAMPLES)], a, b, scalar
         )
         mean, variance, log_mass, _status, _version = apache_moments(a, b)
-        timed["apache"] = times, endpoint_quality(rows, a, b, mean, variance, log_mass)
+        timed["apache"] = (
+            times,
+            endpoint_quality(rows, a, b, mean, variance, log_mass),
+            [None] * SAMPLES,
+        )
         native_info["apache"] = {"distribution": "1.3", "java": version}
     if strict and (stable_moments is None or any(value is None for value in native_info.values())):
         raise RuntimeError("Run setup_native.py before the full comparison")
-    return timed, native_info, int(result.order)
+    return timed, native_info, package_order
 
 
 def benchmark(native, strict):
@@ -263,12 +287,21 @@ def benchmark(native, strict):
     fixed_resolutions, fixed_calibration, calibration_case_ids = calibrate_fixed_methods()
     results, repetitions = [], []
     orders = {}
-    for label, rows in [("scalar", [scalar]), *((f"batch_{n}", batch[:n]) for n in BATCH_SIZES)]:
+    mixed = [row for row in read_accuracy() if row["group"] == "benchmark_domain"]
+    if not mixed:
+        raise ArithmeticError("Regenerate accuracy.csv to include the mixed-domain workload")
+    rng = random.Random(BENCHMARK_SEED)
+    workloads = [
+        ("scalar", [scalar]),
+        *((f"batch_{n}", batch[:n]) for n in BATCH_SIZES),
+        (f"mixed_{16 * len(mixed)}", mixed * 16),
+    ]
+    for label, rows in workloads:
         count = len(rows)
         timed, native_info, orders[label] = timed_workload(
-            rows, label == "scalar", native, strict, stable, fixed_resolutions
+            rows, label == "scalar", native, strict, stable, fixed_resolutions, rng
         )
-        for method, (measured, quality) in timed.items():
+        for method, (measured, quality, positions) in timed.items():
             repetitions.extend(
                 {
                     "method": method,
@@ -276,8 +309,11 @@ def benchmark(native, strict):
                     "repeat": index,
                     "windows": count,
                     "elapsed_ns_per_call": time_ns,
+                    "position_within_python_repetition": position,
                 }
-                for index, time_ns in enumerate(measured, start=1)
+                for index, (time_ns, position) in enumerate(
+                    zip(measured, positions, strict=True), start=1
+                )
             )
             results.append(
                 {
@@ -304,6 +340,11 @@ def benchmark(native, strict):
         "repeats": SAMPLES,
         "timing": "warmed in-process wall-clock time, excluding setup, process startup and I/O",
         "scalar_case_id": scalar["case_id"],
+        "mixed_batch_case_ids": [row["case_id"] for row in mixed],
+        "mixed_batch_grid_repetitions": 16,
+        "python_measurement_order_seed": BENCHMARK_SEED,
+        "native_measurement_order": "R and Java use their own warmed process",
+        "equal_output_methods": list(FIXED_METHODS),
         "batch_window_counts": list(BATCH_SIZES),
         "batch_cycle_case_ids": [row["case_id"] for row in batch[:GRID_SIZE]],
         "fixed_baseline_empirical_targets": EMPIRICAL_TARGETS,

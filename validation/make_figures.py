@@ -6,7 +6,8 @@ import csv
 import json
 from pathlib import Path
 
-from figure_style import COLORS, SANS, finish, label_bars, new_figure, style_axes
+from figure_layout import finish, new_figure
+from figure_style import COLORS, SANS, label_bars, style_axes
 from matplotlib.ticker import NullLocator
 
 HERE = Path(__file__).resolve().parent
@@ -130,7 +131,7 @@ def portfolio_cover() -> None:
         source="validation/summary.json (original stress grid)",
         credit=CREDIT,
         path=OUTPUT / "cover.png",
-        footer_size=11.0,
+        footer_size=11.4,
     )
 
 
@@ -158,9 +159,9 @@ def inference_figure() -> None:
             f"Share of {package['replicates']} simulated refits covering the true location "
             f"at nominal {nominal:.0%}, by generated window"
         ),
-        height_px=1120,
+        height_px=1360,
         title_chars=51,
-        plot_bottom=0.235,
+        plot_bottom=0.355,
     )
 
     labels = [
@@ -222,6 +223,36 @@ def inference_figure() -> None:
                 fontsize=8.4,
                 family=SANS,
             )
+    slope_grid = summary["slope_sample_size_grid"]
+    small_n = min(slope_grid["sample_sizes"])
+    sensitivity = [
+        row for row in summary["coverage"]
+        if row["simulation_family"] == "slope_sample_size"
+        and row["sample_size"] == small_n
+        and row["eta_true"] != 0
+    ]
+    matched_sensitivity = {(row["child_seed_index"], row["method"]): row for row in sensitivity}
+    fig.text(
+        0.07, 0.295,
+        f"All-fit coverage at width {slope_grid['nominal_width']:g} with {small_n} observations",
+        family=SANS, fontsize=13, va="top", weight="bold", color=COLORS["ink"],
+    )
+    scope_cases = sorted(
+        (row for row in sensitivity if row["method"] == "gaussian_window"),
+        key=lambda row: row["eta_true"],
+    )
+    for index, row in enumerate(scope_cases):
+        key = row["child_seed_index"]
+        policy = matched_sensitivity[key, "gaussian_window_adaptive_fallback"]
+        likelihood = matched_sensitivity[key, "likelihood_ratio"]
+        total = row["replicates"]
+        fig.text(
+            0.07, 0.254 - 0.035 * index,
+            f"Slope {row['eta_true']:+.2f}    {row['outside_package_scope_fits']}/{total} outside scope    "
+            f"Package {row['covered'] / total:.1%}    With fallback {policy['covered'] / total:.1%}    "
+            f"Likelihood ratio {likelihood['covered'] / total:.1%}",
+            family=SANS, fontsize=10.5, va="top", color=COLORS["ink"],
+        )
     weather = summary["weather"]
     reference_weather = next(row for row in weather if row["method"] == "mp_reference")
     gap = max(row["location_abs_error_vs_mp"] for row in weather)

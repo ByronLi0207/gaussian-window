@@ -69,6 +69,8 @@ $$
 
 The validation table records this sharper bound alongside the public bound used for order selection. It compares the fixed rule with a 250-digit local adaptive integral and cross-checks that integral against the closed form at the same precision. It verifies that the two references agree far below each reported rule error. In the headline narrow window, this resolves the ten-node error near $1.63\times10^{-106}$. This is an exact-arithmetic quadrature comparison. The binary64 arithmetic error has a distinct scale. [Bound study](../validation/bound_study.csv)
 
+The same study measures a floating-point error budget by evaluating the stored binary64 nodes and weights at 250 digits. The difference from the high-precision rule isolates encoding the rule. The remaining difference to the binary64 calculation includes computing density, normalizing, and accumulating the centered moments. The table scales all three absolute components by the reference variance, so they add to an observed upper bound on the total for each fixture. [Error components](../validation/bound_study.csv)
+
 ![Relative variance error and its quadrature bound by quadrature order](../validation/bound_study.png)
 
 <sub>Figure 1. Exact-arithmetic bound, high-precision quadrature error, and total binary64 discrepancy for the near-limit quadratic window.</sub>

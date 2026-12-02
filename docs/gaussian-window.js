@@ -43,19 +43,25 @@
     return [numerator >> BigInt(shift), exponent + shift];
   }
 
-  // Near d = 1 a rounded upper endpoint cannot determine support.
-  function exactBoundaryDrop(a, second, fromWidth) {
-    const [numerator, exponent] = exactDensityDrop(a, second, fromWidth);
-    if (numerator > (1n << BigInt(-exponent))) throw new RangeError(BOUNDARY_MESSAGE);
-
-    const lost = Math.max(0, numerator.toString(2).length - 53);
+  function roundDyadic(value, exponent, tiesTowardZero = false) {
+    const numerator = value < 0n ? -value : value;
+    const lost = Math.max(0, numerator.toString(2).length - 53, -1074 - exponent);
     let significand = numerator >> BigInt(lost);
     if (lost > 0) {
       const remainder = numerator - (significand << BigInt(lost));
       const half = 1n << BigInt(lost - 1);
-      if (remainder > half || (remainder === half && significand % 2n !== 0n)) significand++;
+      if (remainder > half
+          || (remainder === half && !tiesTowardZero && significand % 2n !== 0n)) significand++;
     }
-    return Number(significand) * 2 ** (exponent + lost);
+    const rounded = Number(significand) * 2 ** (exponent + lost);
+    return value < 0n ? -rounded : rounded;
+  }
+
+  // Near d = 1 a rounded upper endpoint cannot determine support.
+  function exactBoundaryDrop(a, second, fromWidth) {
+    const [numerator, exponent] = exactDensityDrop(a, second, fromWidth);
+    if (numerator > (1n << BigInt(-exponent))) throw new RangeError(BOUNDARY_MESSAGE);
+    return roundDyadic(numerator, exponent);
   }
 
   function logRelativeBound(drop, logDrop, order) {
@@ -145,6 +151,25 @@
     return twiceMidpoint * (0.5 * (sum(terms) / normalizer));
   }
 
+  function restoreMidpointMean(a, second, displacementU, fromWidth) {
+    const [aSignificand, aExponent] = binaryParts(a);
+    const [secondSignificand, secondExponent] = binaryParts(second);
+    const common = Math.min(aExponent, secondExponent);
+    const lower = aSignificand << BigInt(aExponent - common);
+    const input = secondSignificand << BigInt(secondExponent - common);
+    const span = fromWidth ? input : input - lower;
+    const twiceMidpoint = 2n * lower + span;
+    const midpointExponent = common - 1;
+    if (displacementU === 0) return roundDyadic(twiceMidpoint, midpointExponent, true);
+
+    const [shiftSignificand, shiftExponent] = binaryParts(displacementU);
+    const displacementExponent = common + shiftExponent;
+    const exponent = Math.min(midpointExponent, displacementExponent);
+    const midpoint = twiceMidpoint << BigInt(midpointExponent - exponent);
+    const displacement = (span * shiftSignificand) << BigInt(displacementExponent - exponent);
+    return roundDyadic(midpoint < 0n ? midpoint + displacement : midpoint - displacement, exponent);
+  }
+
   function evaluate(a, second, fromWidth, { rtol = 1e-12, order = null } = {}) {
     const finite = Number.isFinite(a) && Number.isFinite(second);
     if (fromWidth && !(finite && second > 0)) {
@@ -193,8 +218,16 @@
       const twiceMidpoint = fromWidth ? width + 2 * a : a + b;
       mean = crossingMean(twiceMidpoint, width, nodes, weight, normalizer);
     }
-    if (width === Number.MIN_VALUE) {
-      mean = leftTail && b - a === width ? -Math.abs(b) : a + 0;
+    const narrow = !symmetric && width >= 0.25 * Number.EPSILON * Math.abs(a)
+      && (width <= ROUNDING_ZONE * radius || drop <= ROUNDING_ZONE);
+    if (narrow) {
+      const twiceMidpoint = fromWidth ? width + 2 * a : a + b;
+      const slope = crossesMode ? (0.5 * Math.abs(twiceMidpoint)) * width : drop;
+      const shift = sum(nodes.map((u, i) => {
+        const offset = u - 0.5;
+        return weight[i] * (offset * Math.tanh(slope * offset));
+      }));
+      mean = restoreMidpointMean(a, second, shift / normalizer, fromWidth);
     }
     const varianceU = sum(nodes.map((u, i) => {
       const centered = u - meanU;

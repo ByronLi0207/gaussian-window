@@ -1,4 +1,5 @@
 import math
+from collections import UserList
 from dataclasses import FrozenInstanceError
 
 import numpy as np
@@ -281,6 +282,46 @@ def test_smallest_positive_window_rounds_to_positive_zero() -> None:
     assert math.copysign(1, window_moments_from_width(-0.0, width).mean) == 1
 
 
+@pytest.mark.parametrize(
+    "a,b,expected",
+    [
+        (0.01, math.nextafter(0.01, math.inf), 0.01),
+        (0.0, 3 * math.ulp(0.0), math.ulp(0.0)),
+        (-math.ulp(0.0), 4 * math.ulp(0.0), math.ulp(0.0)),
+    ],
+)
+def test_tiny_mean_rounds_to_mode_side_of_exact_midpoint(
+    a: float, b: float, expected: float
+) -> None:
+    width = b - a
+    assert window_moments(a, b).mean == expected
+    assert window_moments(-b, -a).mean == -expected
+    assert window_moments_from_width(a, width).mean == expected
+    assert window_moments_from_width(-b, width).mean == -expected
+
+
+def test_explicit_width_can_move_mean_to_other_side_of_adjacent_endpoint_midpoint() -> None:
+    a = 0.01
+    b = math.nextafter(a, math.inf)
+    gap = b - a
+    # These exact widths round to the same upper endpoint. Their exact
+    # midpoints lie on opposite sides of the rounding threshold by more
+    # than the tiny Gaussian displacement.
+    smaller, larger = math.nextafter(gap, 0), math.nextafter(gap, math.inf)
+    assert a + smaller == a + larger == b
+    assert window_moments_from_width(a, smaller).mean == a
+    assert window_moments_from_width(a, larger).mean == b
+
+
+def test_flat_window_over_many_ulps_preserves_midpoint_direction() -> None:
+    a = 0.01
+    ulp = math.ulp(a)
+    b = a + 513 * ulp
+    result = window_moments(a, b)
+    assert result.mean == a + 256 * ulp
+    assert window_moments(-b, -a).mean == -result.mean
+
+
 def test_tolerance_below_supported_order_and_explicit_override() -> None:
     tolerance = math.ulp(0.0)
     with pytest.raises(ValueError, match="rtol cannot be reached"):
@@ -378,3 +419,12 @@ def test_nested_array_structures_cannot_hide_masks() -> None:
         window_moments(0.0, boxed)
     with pytest.raises(ValueError, match="masked"):
         window_moments(0.0, [np.ma.array([0.5, 0.6], mask=[False, True])])
+
+
+def test_userlist_validates_nested_masks_before_numpy_conversion() -> None:
+    with pytest.raises(ValueError, match="masked"):
+        window_moments(0.0, UserList([np.ma.array([0.5, 0.6], mask=[True, False])]))
+    unmasked = UserList([np.ma.array([0.5, 0.6], mask=[False, False])])
+    np.testing.assert_array_equal(
+        window_moments(0.0, unmasked).mean, window_moments(0.0, [[0.5, 0.6]]).mean
+    )

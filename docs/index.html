@@ -14,13 +14,13 @@
 </head>
 <body>
   <nav class="topbar" aria-label="Article sections">
-    <div><span class="name">Gaussian Window</span><a href="#method">Method</a><a href="#validation">Validation</a><a href="#reproduce">Reproduce</a><a href="#references">References</a></div>
+    <div><span class="name">Gaussian Window</span><a href="#stress-test">Error grid</a><a href="#method">Quadrature bound</a><a href="#validation">Accuracy data</a><a href="#calculator">Calculator</a></div>
   </nav>
   <main>
     <h1>Gaussian Window: moments of narrow normal intervals</h1>
     <p class="byline">ByronLi0207 · version 0.1.0 · 2 December 2026</p>
     <p>Gaussian Window computes the log probability mass, conditional mean, and conditional variance of a standard normal confined to a finite interval. On a synthetic stress grid, SciPy returned <strong id="headline-count">60 of 81</strong> variances outside the possible range. In the interval [40, 40.000001], SciPy gave 7.733 × 10<sup>−6</sup>, above the variance ceiling of 2.500 × 10<sup>−13</sup>. Gaussian Window and the high-precision reference both gave 8.333 × 10<sup>−14</sup> to four significant digits.</p>
-    <p>Each row keeps the lower endpoint fixed, so you can see how the error changes as the window narrows. The width slider moves along the selected row. Select a mark to move to another lower endpoint. The <a href="#calculator">calculator</a> accepts any supported window.</p>
+    <p>At lower endpoint 40, SciPy's variance lies within the possible range at nominal width 10<sup>−3</sup>, exceeds the ceiling at 10<sup>−4</sup>, and changes sign as the windows narrow further. The ceiling shrinks as the square of the width. Gaussian Window integrates the centered second moment on the unit interval and reports the conditional mean on both scales.</p>
 
     <figure class="wide" id="stress-test" aria-labelledby="figure-title">
       <h2 class="figure-title" id="figure-title">SciPy returned 35 variances above the ceiling.</h2>
@@ -54,18 +54,9 @@
       <p class="readout" id="case" aria-live="polite"></p>
       <figcaption id="chart-caption">
         <span id="grid-description">Figure 1. Errors across narrow standard-normal intervals against a 110-digit reference.</span>
-        Blank positions are outside the supported domain. Widths on the axis are nominal. The estimates and errors use the represented endpoints.
-        <span class="figure-source">Source: <code>validation/accuracy.csv</code>.</span>
-        <span class="figure-credit">ByronLi0207/gaussian-window</span>
+        Blank cells fall outside the supported range. <a href="#grid-values">Selected values and CSV</a>.
+        <span class="figure-source">Source: <code>validation/accuracy.csv</code> · ByronLi0207/gaussian-window</span>
       </figcaption>
-      <details class="window-details">
-        <summary>Values for the selected window</summary>
-        <table>
-          <thead><tr><th scope="col">Source</th><th scope="col" id="detail-heading">Conditional variance</th></tr></thead>
-          <tbody id="case-values"></tbody>
-        </table>
-      </details>
-      <button type="button" class="text-button" id="sloped-window">Compare the sloped interval [8, 8.1]</button>
     </figure>
 
     <section aria-labelledby="method">
@@ -101,12 +92,27 @@
         </table>
       </div>
       <p>The browser and Python parity check covers the plotted grid, adjacent binary64 endpoints, explicit widths, and rejected inputs. The table reports errors measured in the validation run. The readout above measures the current browser result against the exported high-precision reference.</p>
-      <p>Sources: <code>validation/summary.json</code>, <code>validation/accuracy.csv</code>, and <code>validation/demo_parity.csv</code>. <button type="button" class="text-button" id="download-grid">Download plotted values (CSV)</button>.</p>
+      <p>Sources: <code>validation/summary.json</code>, <code>validation/accuracy.csv</code>, and <code>validation/demo_parity.csv</code>.</p>
+      <h3 id="grid-values">Selected window</h3>
+      <div class="table-scroll">
+        <table>
+          <caption id="selected-window-caption"></caption>
+          <thead><tr><th scope="col">Source</th><th scope="col" id="detail-heading">Conditional variance</th></tr></thead>
+          <tbody id="case-values"></tbody>
+        </table>
+      </div>
+      <div class="csv-actions">
+        <button type="button" class="text-button" id="copy-grid">Copy selected row (CSV)</button>
+        <button type="button" class="text-button" id="download-grid">Download all grid rows (CSV)</button>
+        <button type="button" class="text-button" id="sloped-window">Select sloped interval [8, 8.1]</button>
+      </div>
+      <p id="grid-copy-status" class="copy-status" aria-live="polite"></p>
+      <textarea id="grid-copy-text" class="copy-text" aria-label="Selected window CSV" readonly hidden></textarea>
     </section>
 
     <section aria-labelledby="calculator-title" id="calculator">
       <h2 id="calculator-title">Calculate moments for a window</h2>
-      <p>Enter standard-normal coordinates. Use an explicit width when adding it to the lower endpoint rounds back to that endpoint.</p>
+      <p>Enter standard-normal coordinates. Use an explicit width when adding it to the lower endpoint rounds back to that endpoint. The table and CSV preserve the computed binary64 values.</p>
       <form id="calculator-form" novalidate>
         <label for="calc-mode">Window input</label>
         <select id="calc-mode">
@@ -146,6 +152,12 @@
           </tbody>
         </table>
       </div>
+      <div class="csv-actions">
+        <button type="button" class="text-button" id="copy-calculator" disabled>Copy result (CSV)</button>
+        <button type="button" class="text-button" id="download-calculator" disabled>Download result (CSV)</button>
+      </div>
+      <p id="calculator-copy-status" class="copy-status" aria-live="polite"></p>
+      <textarea id="calculator-copy-text" class="copy-text" aria-label="Calculator result CSV" readonly hidden></textarea>
     </section>
 
     <section aria-labelledby="limitations">

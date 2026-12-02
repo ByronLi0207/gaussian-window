@@ -24,6 +24,7 @@ from baselines import (
 from setup_native import HERE
 
 from gaussian_window import window_moments, window_moments_from_width
+from gaussian_window._core import _rule
 
 REFERENCE_DPS = 110
 BOUND_STUDY_DPS = 250
@@ -111,7 +112,25 @@ def make_cases():
         Case.anchored("anchor-extreme-tail", 1e18, 1e-19),
         Case.anchored("anchor-extreme-left-tail", -1e18, 1e-19),
     ]
-    return grid + reflected + boundary + crossing + adjacent + underflow + anchored
+    # These held-out cases exercise wider, sloped, reflected, and crossing windows.
+    benchmark_domain = [
+        Case.endpoints(f"mixed-{index}", "benchmark_domain", a, b)
+        for index, (a, b) in enumerate(
+            (
+                (0, 1.4),
+                (-1.38, -0.14),
+                (-1.35, 1.12),
+                (-0.61, 1.4),
+                (0.11, 1.35),
+                (2, 2.42),
+                (9, 9.1),
+                (-500.0018, -500),
+            )
+        )
+    ]
+    return (
+        grid + reflected + boundary + crossing + adjacent + underflow + anchored + benchmark_domain
+    )
 
 
 def mp_input(case):
@@ -126,7 +145,7 @@ def mp_input(case):
     return a, b, width, mode
 
 
-def mp_quadrature(case, order=None):
+def mp_quadrature(case, order=None, *, stored_binary64_rule=False):
     """Return local moments by adaptive high precision or fixed-rule quadrature."""
     a = mp.mpf(case.a)
     width = mp.mpf(case.width) if case.api == "anchor_width" else mp.mpf(case.b) - a
@@ -146,11 +165,19 @@ def mp_quadrature(case, order=None):
         def apply(function):
             return mp.quad(function, [0, 1])
     else:
-        points, weights = mp.gauss_quadrature(order, "legendre")
-        nodes = [(node + 1) / 2 for node in points]
+        if stored_binary64_rule:
+            points64, weights64 = _rule(order)
+            nodes = [mp.mpf(float(point)) for point in points64]
+            weights = [mp.mpf(float(weight)) for weight in weights64]
+        else:
+            points, legendre_weights = mp.gauss_quadrature(order, "legendre")
+            nodes = [(node + 1) / 2 for node in points]
+            weights = [weight / 2 for weight in legendre_weights]
 
         def apply(function):
-            return mp.fsum(weight * function(node) for node, weight in zip(nodes, weights)) / 2
+            return mp.fsum(
+                weight * function(node) for node, weight in zip(nodes, weights, strict=True)
+            )
 
     normalizer = apply(density)
     mean = apply(lambda u: u * density(u)) / normalizer
@@ -431,7 +458,13 @@ def bound_study():
             for order in (2, 3, 4, 6, 8, 10, 12, 14, 16):
                 result = case.moments(order=order)
                 mp_fixed = mp_quadrature(case, order=order)[2]
-                exact_rule_error = abs(mp_fixed / true_var - 1)
+                stored_rule = mp_quadrature(case, order=order, stored_binary64_rule=True)[2]
+                binary64_var = mp.mpf(float(result.variance_u))
+                exact_rule_error = abs(mp_fixed - true_var) / true_var
+                stored_rule_error = abs(stored_rule - mp_fixed) / true_var
+                arithmetic_error = abs(binary64_var - stored_rule) / true_var
+                observed_budget = exact_rule_error + stored_rule_error + arithmetic_error
+                assert abs(binary64_var - true_var) / true_var <= observed_budget + mp.eps
                 if exact_rule_error <= 100 * max(oracle_gap, mp.eps):
                     raise ArithmeticError(
                         f"Reference precision does not resolve {case.case_id}, order {order}"
@@ -454,6 +487,9 @@ def bound_study():
                         "reference_decimal_digits": BOUND_STUDY_DPS,
                         "reference_relative_crosscheck_gap": float(oracle_gap),
                         "high_precision_rule_relative_error": float(exact_rule_error),
+                        "stored_rule_relative_error_component": float(stored_rule_error),
+                        "arithmetic_relative_error_component": float(arithmetic_error),
+                        "observed_relative_error_component_sum": float(observed_budget),
                         "binary64_relative_error_total": error_relative(
                             float(result.variance_u), true_var
                         ),

@@ -79,6 +79,49 @@
     return Number(value.toPrecision(digits + 1)).toString().replace("-", "−");
   }
 
+  const decimalValue = value => Object.is(value, -0) ? "-0" : String(value);
+
+  function csvRecords(columns, rows) {
+    const lines = rows.map(row => row.map(value =>
+      typeof value === "number" ? decimalValue(value) : value).join(","));
+    return [columns.join(","), ...lines].join("\n") + "\n";
+  }
+
+  function downloadCsv(name, text) {
+    const url = URL.createObjectURL(new Blob([text], { type: "text/csv;charset=utf-8" }));
+    const link = document.createElement("a");
+    link.href = url;
+    link.download = name;
+    link.click();
+    setTimeout(() => URL.revokeObjectURL(url), 1000);
+  }
+
+  function resetCopy(section) {
+    byId(`${section}-copy-status`).textContent = "";
+    const fallback = byId(`${section}-copy-text`);
+    fallback.value = "";
+    fallback.hidden = true;
+  }
+
+  async function copyCsv(section, getText) {
+    const text = getText();
+    if (!text) return;
+    resetCopy(section);
+    const status = byId(`${section}-copy-status`);
+    try {
+      await navigator.clipboard.writeText(text);
+      if (text === getText()) status.textContent = "CSV copied.";
+    } catch {
+      if (text !== getText()) return;
+      const fallback = byId(`${section}-copy-text`);
+      fallback.value = text;
+      fallback.hidden = false;
+      fallback.focus();
+      fallback.select();
+      status.textContent = "Copy the selected CSV text.";
+    }
+  }
+
   function displayedError(value, row) {
     // Subtract the exact binary64 result from the unrounded decimal
     // reference before converting the small difference back to binary64.
@@ -134,6 +177,7 @@
     }
 
     byId("case").innerHTML = `For ${interval}, ${finding}.`;
+    byId("selected-window-caption").textContent = `Estimates for ${interval}.`;
     byId("detail-heading").textContent = metrics[metric].label;
     const measurements = [
       ...(metric === "variance" ? [["Variance ceiling", selected.varianceCeiling]] : []),
@@ -218,6 +262,7 @@
   }
 
   function selectRow(row, moveFocus = false) {
+    if (row !== selected) resetCopy("grid");
     selected = row;
     renderGrid();
     if (moveFocus) tiles.get(keyOf(row.a, row.nominalWidth)).button.focus();
@@ -249,7 +294,7 @@
   const impossibleCount = data.rows.filter(row => varianceImpossible(row.scipy.variance, row.varianceCeiling)).length;
   const findingCount = `${impossibleCount} of ${data.rows.length}`;
   byId("headline-count").textContent = findingCount;
-  byId("grid-description").textContent = `Figure 1. Errors across narrow standard-normal intervals against a ${data.referencePrecision}-digit reference.`;
+  byId("grid-description").textContent = `Figure 1. Errors against a ${data.referencePrecision}-digit reference at the represented endpoints.`;
   byId("validation-caption").textContent = `Table 1. Maximum error against the ${data.referencePrecision}-digit reference across the ${data.rows.length} synthetic stress windows.`;
   const tableMethods = [
     ["package", "Gaussian Window"], ["quadpack", "Adaptive quadrature"],
@@ -272,12 +317,14 @@
     const width = chartFrame.clientWidth;
     if (width === 0 || (tiles.size > 0 && width === chart.viewBox.baseVal.width)) return;
     const compact = width < 550;
-    const height = compact ? 278 : 314;
+    const staggerTicks = width < 340;
+    const labelExtra = staggerTicks ? 15 : 0;
+    const height = (compact ? 278 : 314) + labelExtra;
     const axis = {
       left: compact ? 38 : 60,
       right: width - (compact ? 5 : 22),
       top: compact ? 26 : 31,
-      bottom: height - 46,
+      bottom: height - 46 - labelExtra,
     };
     const dx = (axis.right - axis.left) / widths.length;
     const dy = (axis.bottom - axis.top) / anchors.length;
@@ -298,7 +345,10 @@
     }
     chartElement("line", { x1: axis.left, x2: axis.right, y1: axis.bottom, y2: axis.bottom, class: "baseline" });
     for (const [x, nominalWidth] of widths.entries()) {
-      chartElement("text", { x: xAt(x), y: axis.bottom + 18, class: "tick", "text-anchor": "middle" }, widthLabel(nominalWidth));
+      const offset = staggerTicks && x % 2 === 1 ? labelExtra : 0;
+      chartElement("text", {
+        x: xAt(x), y: axis.bottom + 18 + offset, class: "tick", "text-anchor": "middle",
+      }, widthLabel(nominalWidth));
     }
     chartElement("text", { x: (axis.left + axis.right) / 2, y: height - 7, class: "axis-label", "text-anchor": "middle" }, "Nominal interval width");
 
@@ -351,9 +401,18 @@
 
   const reportingFields = byId("calculator-output").querySelectorAll("tbody td[id]");
   const calculator = byId("calculator-form");
+  let calculatorCsv = "";
+
+  function setCalculatorCsv(text) {
+    calculatorCsv = text;
+    byId("copy-calculator").disabled = !text;
+    byId("download-calculator").disabled = !text;
+    resetCopy("calculator");
+  }
 
   function clearResults() {
     for (const field of reportingFields) field.textContent = "—";
+    setCalculatorCsv("");
   }
 
   function invalidateResults() {
@@ -374,8 +433,14 @@
         : kernel.windowMoments(a, second, { rtol });
       for (const field of reportingFields) {
         const value = result[field.id.slice(5)];
-        field.innerHTML = formatValue(value, 8);
+        field.textContent = decimalValue(value);
       }
+      const record = {
+        mode: widthMode ? "width" : "endpoints",
+        a, b: widthMode ? "" : second, explicit_width: widthMode ? second : "",
+        rtol, ...result,
+      };
+      setCalculatorCsv(csvRecords(Object.keys(record), [Object.values(record)]));
       byId("calc-error").textContent = "";
     } catch (error) {
       clearResults();
@@ -397,23 +462,26 @@
   });
   calculate();
 
-  byId("download-grid").addEventListener("click", () => {
+  function gridCsv(rows) {
     const columns = ["a", "b", "nominal_width", "represented_width", "variance_ceiling"];
     const series = ["reference", "scipy", "r", "window"];
     const quantities = Object.keys(metrics);
     const header = columns.concat(series.flatMap(impl => quantities.map(name => `${impl}_${name}`)));
-    const csv = [header.join(",")];
-    for (const row of data.rows) {
+    const values = rows.map(row => {
       const values = [row.a, row.b, row.nominalWidth, row.width, row.varianceCeiling];
       values.push(...series.flatMap(impl => quantities.map(name =>
         impl === "reference" ? row.referenceDecimal[name] : row[impl][name])));
-      csv.push(values.join(","));
-    }
-    const url = URL.createObjectURL(new Blob([csv.join("\n") + "\n"], { type: "text/csv;charset=utf-8" }));
-    const link = document.createElement("a");
-    link.href = url;
-    link.download = "gaussian-window-stress-grid.csv";
-    link.click();
-    setTimeout(() => URL.revokeObjectURL(url), 1000);
+      return values;
+    });
+    return csvRecords(header, values);
+  }
+
+  byId("copy-grid").addEventListener("click", () => copyCsv("grid", () => gridCsv([selected])));
+  byId("download-grid").addEventListener("click", () => {
+    downloadCsv("gaussian-window-stress-grid.csv", gridCsv(data.rows));
+  });
+  byId("copy-calculator").addEventListener("click", () => copyCsv("calculator", () => calculatorCsv));
+  byId("download-calculator").addEventListener("click", () => {
+    if (calculatorCsv) downloadCsv("gaussian-window-result.csv", calculatorCsv);
   });
 })();

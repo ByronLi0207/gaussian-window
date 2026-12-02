@@ -35,19 +35,20 @@ html { scroll-padding-top: 12px; }
 .plot-key { display: flex; flex-wrap: wrap; gap: 2px 16px; margin: 4px 0 6px; font-size: 14px; }
 .plot-key span { display: inline-flex; align-items: baseline; gap: 5px; }
 .plot-key strong { display: inline-block; min-width: 12px; text-align: center; }
-.figure-source, .figure-credit { display: block; }
-.figure-credit { font-weight: 600; }
-.window-details { margin: 11px 0 1px; font-size: 14px; color: var(--ink); }
-.window-details summary { cursor: pointer; }
-.window-details table { margin-top: 6px; }
+.figure-source { display: block; overflow-wrap: anywhere; }
 .text-button {
   padding: 0; border: 0; background: transparent; color: var(--link);
   font: inherit; text-decoration: underline; cursor: pointer;
 }
-figure .text-button { font-size: 14px; }
+.text-button:disabled { color: var(--muted); cursor: default; text-decoration: none; }
+.csv-actions { display: flex; flex-wrap: wrap; column-gap: 16px; font-size: 15px; }
+.copy-status { margin: 5px 0; color: var(--muted); font-size: 15px; }
+.copy-status:empty { display: none; }
+.copy-text { width: 100%; min-height: 6em; margin-bottom: 10px; font: inherit; }
 .equations { margin: 0 0 16px 18px; line-height: 1.65; overflow-wrap: anywhere; }
 section table { width: 100%; }
 section th, section td { padding-right: 10px; }
+#calculator-output td:last-child { overflow-wrap: anywhere; }
 #calculator-form { margin-bottom: 18px; }
 #calculator-form select, #calculator-form input, #calculator-form button { font: inherit; }
 .calc-fields { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 13px; margin: 8px 0; }

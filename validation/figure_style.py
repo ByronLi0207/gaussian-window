@@ -19,7 +19,6 @@ Usage
 
 Python 3.9 compatible. Requires matplotlib only.
 """
-
 import os
 import textwrap
 
@@ -29,52 +28,34 @@ matplotlib.use("Agg")
 import matplotlib.pyplot as plt
 from matplotlib import font_manager
 
-# Colors from the visual reference set.
+# Colours sampled from the reference charts (see ../shots).
 COLORS = {
-    "ink": "#2a2a2a",  # headline and labels
-    "dek": "#565656",  # description line
-    "muted": "#818181",  # notes, source, axis text
+    "ink": "#2a2a2a",       # headline and labels
+    "dek": "#565656",       # description line
+    "muted": "#818181",     # notes, source, axis text
     "grid": "#d9d9d9",
-    "main": "#006699",  # the one data colour
-    "second": "#949d48",  # a second category, only if the data has one
+    "main": "#006699",      # the one data colour
+    "second": "#949d48",    # a second category, only if the data has one
     "contrast": "#c0504d",  # a value to single out (use sparingly)
-    "neutral": "#b3b3b3",  # context series
+    "neutral": "#b3b3b3",   # context series
 }
 
 # Fonts are registered from explicit files so that bold and italic faces resolve
 # the same way on every matplotlib version. Arial and Georgia ship with macOS and
 # Windows; on other systems the metric-compatible Liberation faces or DejaVu are used.
-_FONT_DIRS = [
-    "/System/Library/Fonts/Supplemental",
-    "/Library/Fonts",
-    "C:/Windows/Fonts",
-    "/usr/share/fonts/truetype/liberation",
-    "/usr/share/fonts/truetype/liberation2",
-    "/usr/share/fonts/truetype/msttcorefonts",
-]
-_FONT_FILES = [
-    "Arial.ttf",
-    "Arial Bold.ttf",
-    "Arial Italic.ttf",
-    "Georgia.ttf",
-    "Georgia Italic.ttf",
-    "arial.ttf",
-    "arialbd.ttf",
-    "georgia.ttf",
-    "georgiai.ttf",
-    "LiberationSans-Regular.ttf",
-    "LiberationSans-Bold.ttf",
-    "LiberationSerif-Italic.ttf",
-]
+_FONT_DIRS = ["/System/Library/Fonts/Supplemental", "/Library/Fonts", "C:/Windows/Fonts",
+              "/usr/share/fonts/truetype/liberation", "/usr/share/fonts/truetype/msttcorefonts"]
+_FONT_FILES = ["Arial.ttf", "Arial Bold.ttf", "Arial Italic.ttf", "Georgia.ttf", "Georgia Italic.ttf",
+               "arial.ttf", "arialbd.ttf", "georgia.ttf", "georgiai.ttf",
+               "LiberationSans-Regular.ttf", "LiberationSans-Bold.ttf", "LiberationSerif-Italic.ttf"]
 for _d in _FONT_DIRS:
     for _f in _FONT_FILES:
         _p = os.path.join(_d, _f)
         if os.path.exists(_p):
             try:
                 font_manager.fontManager.addfont(_p)
-            except (OSError, RuntimeError):
-                # An installed face can be unreadable. Keep the available fallback.
-                continue
+            except Exception:
+                pass
 
 
 def _first_available(names):
@@ -89,61 +70,27 @@ SANS = _first_available(["Arial", "Liberation Sans", "DejaVu Sans"])
 SERIF = _first_available(["Georgia", "Liberation Serif", "DejaVu Serif"])
 
 
-def new_figure(
-    title,
-    subtitle,
-    width_px=1600,
-    height_px=1200,
-    dpi=200,
-    title_chars=46,
-    subtitle_chars=78,
-    plot_bottom=0.21,
-):
+def new_figure(title, subtitle, width_px=1600, height_px=1200, dpi=200, title_chars=46, subtitle_chars=78):
     """Create the page and return (fig, ax). Sizes scale with the width."""
     fig = plt.figure(figsize=(width_px / dpi, height_px / dpi), dpi=dpi, facecolor="white")
     u = width_px / 1600.0  # scale unit
     left, right = 0.07, 0.93
     # rules at top and bottom, as in the reference charts
     fig.add_artist(plt.Line2D([left, right], [0.955, 0.955], color=COLORS["ink"], lw=0.8 * u))
-    title_lines = textwrap.wrap(title, title_chars, break_long_words=False)
-    sub_lines = textwrap.wrap(subtitle, subtitle_chars, break_on_hyphens=False)
-    if len(title_lines) > 3 or len(sub_lines) > 2:
-        raise ValueError("The figure title or subtitle needs a shorter line break")
+    title_lines = textwrap.wrap(title, title_chars)[:3]
+    sub_lines = textwrap.wrap(subtitle, subtitle_chars)[:2]
     y = 0.925
-    t_size, s_size = 17.5 * u, 11.0 * u
-
-    def line_height(points):
-        return points * 1.22 / 72 * dpi / height_px
-
+    t_size, s_size = 15.5 * u, 11.0 * u
+    line_h = lambda pt: pt * 1.28 / 72 * dpi / height_px
     for ln in title_lines:
-        fig.text(
-            left,
-            y,
-            ln,
-            fontsize=t_size,
-            fontweight="bold",
-            color=COLORS["ink"],
-            family=SANS,
-            va="top",
-            ha="left",
-        )
-        y -= line_height(t_size)
+        fig.text(left, y, ln, fontsize=t_size, fontweight="bold", color=COLORS["ink"], family=SANS, va="top", ha="left")
+        y -= line_h(t_size)
     y -= 0.012
     for ln in sub_lines:
-        fig.text(
-            left,
-            y,
-            ln,
-            fontsize=s_size,
-            style="italic",
-            color=COLORS["dek"],
-            family=SERIF,
-            va="top",
-            ha="left",
-        )
-        y -= line_height(s_size)
+        fig.text(left, y, ln, fontsize=s_size, style="italic", color=COLORS["dek"], family=SERIF, va="top", ha="left")
+        y -= line_h(s_size)
     top = y - 0.03
-    ax = fig.add_axes([left + 0.02, plot_bottom, right - left - 0.03, top - plot_bottom])
+    ax = fig.add_axes([left + 0.02, 0.17, right - left - 0.03, top - 0.17])
     fig._layout = {"left": left, "right": right, "u": u, "ax": ax, "w": width_px}
     style_axes(ax, u)
     return fig, ax
@@ -163,7 +110,7 @@ def style_axes(ax, u=1.0, grid_axis="x"):
     ax.set_facecolor("white")
 
 
-def finish(fig, note, source, credit, path, *, footer_size=8.6):
+def finish(fig, note, source, credit, path):
     """Add the note/source block and the credit line, then save."""
     L = fig._layout
     u = L["u"]
@@ -175,44 +122,13 @@ def finish(fig, note, source, credit, path, *, footer_size=8.6):
     if overflow > 0:
         pos = ax.get_position()
         ax.set_position([pos.x0 + overflow, pos.y0, pos.width - overflow, pos.height])
-    note_lines = note.splitlines()
-    line_fraction = footer_size * u / (72 * fig.get_figheight())
-    footer_step = max(0.026, 1.2 * line_fraction)
-    source_top = max(0.092, 0.052 + 1.25 * line_fraction)
-    y = source_top + footer_step * len(note_lines)
-    for index, line in enumerate(note_lines):
-        fig.text(
-            L["left"],
-            y,
-            ("Note: " if index == 0 else "") + line,
-            fontsize=footer_size * u,
-            color=COLORS["muted"],
-            family=SANS,
-            va="top",
-        )
-        y -= footer_step
-    fig.text(
-        L["left"],
-        y,
-        "Source: " + source,
-        fontsize=footer_size * u,
-        color=COLORS["muted"],
-        family=SANS,
-        va="top",
-    )
-    fig.text(
-        L["left"],
-        0.052,
-        credit,
-        fontsize=8.8 * u,
-        fontweight="bold",
-        color=COLORS["ink"],
-        family=SANS,
-        va="top",
-    )
-    fig.add_artist(
-        plt.Line2D([L["left"], L["right"]], [0.022, 0.022], color=COLORS["ink"], lw=0.8 * u)
-    )
+    y = 0.118
+    if note:
+        fig.text(L["left"], y, "Note: " + note, fontsize=8.6 * u, color=COLORS["muted"], family=SANS, va="top")
+        y -= 0.026
+    fig.text(L["left"], y, "Source: " + source, fontsize=8.6 * u, color=COLORS["muted"], family=SANS, va="top")
+    fig.text(L["left"], 0.052, credit, fontsize=8.8 * u, fontweight="bold", color=COLORS["ink"], family=SANS, va="top")
+    fig.add_artist(plt.Line2D([L["left"], L["right"]], [0.022, 0.022], color=COLORS["ink"], lw=0.8 * u))
     fig.savefig(path, dpi=fig.dpi, facecolor="white")
     plt.close(fig)
 
@@ -221,13 +137,5 @@ def label_bars(ax, bars, fmt="{:.1f}", u=1.0, pad=0.6):
     """Write each value at the end of its horizontal bar (no legend, no value axis needed)."""
     for b in bars:
         w = b.get_width()
-        ax.text(
-            w + pad,
-            b.get_y() + b.get_height() / 2,
-            fmt.format(w),
-            va="center",
-            ha="left",
-            fontsize=10.5 * u,
-            color=COLORS["ink"],
-            family=SANS,
-        )
+        ax.text(w + pad, b.get_y() + b.get_height() / 2, fmt.format(w), va="center", ha="left",
+                fontsize=10.5 * u, color=COLORS["ink"], family=SANS)

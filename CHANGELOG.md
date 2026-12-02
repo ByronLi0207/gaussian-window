@@ -2,6 +2,11 @@
 
 ## Unreleased
 
+- Correct original-scale midpoint rounding on adjacent endpoints and at subnormal widths. Validate masked inputs inside sequence containers before conversion.
+- Resolve the mode in steep-tail validation integrals, preserve tiny crossing log masses, and require complete output in empirical benchmark gates.
+- Add a mixed-domain holdout, equal-output timing and an observed floating-point error budget.
+- Compare likelihood-ratio and Wald coverage with paired uncertainty, and separate weather score arithmetic from solver termination.
+- Display and export round-trip calculator values, and reflow chart ticks at 320-pixel width.
 - Reject masked numeric inputs, preserve reflection at the least representable width, and disambiguate adaptive orders at exact tolerance boundaries.
 - Compare a calibrated fixed density series and fixed Gauss–Legendre rule on composition-matched batches. Record vector quadrature solver statuses and tighten the variance-bound study with a higher-precision reference.
 - Audit inference against high-precision score roots and endpoint perturbations. Separate finite positive variances, support-compatible results, and numerical fallbacks.

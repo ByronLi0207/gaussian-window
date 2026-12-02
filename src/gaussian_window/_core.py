@@ -2,10 +2,12 @@
 
 import math
 import operator
-from collections.abc import Iterable
+from collections import UserString
+from collections.abc import Iterable, Sequence
 from dataclasses import dataclass
 from fractions import Fraction
 from functools import lru_cache
+from itertools import islice
 
 import numpy as np
 import numpy.typing as npt
@@ -81,8 +83,10 @@ def _validate_array_contents(value: object, name: str) -> None:
             if candidate.dtype.kind != "O":
                 continue
             children = candidate.flat
-        elif isinstance(candidate, (list, tuple)):
-            children = candidate
+        elif isinstance(candidate, Sequence) and not isinstance(
+            candidate, (str, UserString, bytes, bytearray, memoryview, range)
+        ):
+            children = islice(candidate, len(candidate))
         else:
             if isinstance(candidate, (complex, np.complexfloating)):
                 # Complex inputs use the same public error as complex arrays.
@@ -95,7 +99,7 @@ def _validate_array_contents(value: object, name: str) -> None:
 
 def _array(value: npt.ArrayLike, name: str) -> _FloatArray:
     # NumPy can silently discard masks while coercing nested sequences.
-    if isinstance(value, (list, tuple, np.ma.MaskedArray)):
+    if isinstance(value, (Sequence, np.ma.MaskedArray)):
         _validate_array_contents(value, name)
     message = f"{name} must be convertible to a real binary64 array"
     try:
@@ -235,6 +239,24 @@ def _crossing_mean(
     return twice_midpoint * (0.5 * coefficient)
 
 
+def _restore_midpoint_mean(
+    anchor: float, second: float, displacement_u: float, from_width: bool
+) -> float:
+    lower = Fraction(anchor)
+    width = Fraction(second) if from_width else Fraction(second) - lower
+    midpoint = lower + width / 2
+    displacement = width * Fraction(displacement_u)
+    shifted = midpoint + displacement if midpoint < 0 else midpoint - displacement
+    nearest = float(shifted)
+    if not displacement and midpoint:
+        # A vanished tilt still shifts the mean toward zero. Choose that
+        # side when the unshifted exact midpoint is itself a rounding tie.
+        toward_zero = math.nextafter(nearest, 0.0)
+        if 2 * midpoint == Fraction(nearest) + Fraction(toward_zero):
+            return toward_zero
+    return nearest
+
+
 def _evaluate(
     a: _FloatArray, second: _FloatArray, *, from_width: bool, rtol: float, order: int | None
 ) -> WindowMoments:
@@ -291,14 +313,27 @@ def _evaluate(
         mean[crossing] = _crossing_mean(
             twice_midpoint, length, nodes, weight[crossing], normalizer[crossing]
         )
-    least_width = width == _F64.smallest_subnormal
-    if np.any(least_width):
-        # A one-step window's mean lies on the mode's side of its exact
-        # midpoint. An anchored window whose next float is farther away
-        # rounds to a, even when rounding a + width would pick that float.
-        a_small, b_small = a[least_width], b[least_width]
-        adjacent_left = left_tail[least_width] & (b_small - a_small == _F64.smallest_subnormal)
-        mean[least_width] = np.where(adjacent_left, -np.abs(b_small), a_small + 0.0)
+    # Restore from an exact midpoint when a width spans only a few floats
+    # or the conditional local mean can round to one half. Widths wholly
+    # inside the anchor's rounding cell already round correctly to it.
+    narrow = (~symmetric) & (width >= 0.25 * _F64.eps * np.abs(a))
+    narrow &= (width <= 8 * _F64.eps * radius) | (drop <= 8 * _F64.eps)
+    if np.any(narrow):
+        lower, length, upper = a[narrow], width[narrow], b[narrow]
+        twice_midpoint = length + 2.0 * lower if from_width else lower + upper
+        # For a node pair at m ± h*t, its local displacement from the
+        # midpoint has magnitude t*tanh(|m|*h*t), even when u rounds to 1/2.
+        slope = np.where(
+            crosses_mode[narrow], (0.5 * np.abs(twice_midpoint)) * length, drop[narrow]
+        )
+        offset = nodes - 0.5
+        shift = np.sum(weight[narrow] * (offset * np.tanh(slope[:, None] * offset)), axis=-1)
+        mean[narrow] = [
+            _restore_midpoint_mean(float(left), float(right), float(delta), from_width)
+            for left, right, delta in zip(
+                lower, second[narrow], shift / normalizer[narrow], strict=True
+            )
+        ]
     centered = nodes - mean_u[..., None]
     variance_u = np.sum(weight * centered**2, axis=-1) / normalizer
 
@@ -356,8 +391,8 @@ def window_moments(
     range, it is ``-inf``. If variance underflows, use ``log_variance`` or
     ``variance_u``. The ordinary conditional mean can round to an endpoint
     when no interior number can represent it. ``mean_u`` retains its position
-    inside the window. In a nearly symmetric window crossing zero, ``mean``
-    can retain the small asymmetry even when ``mean_u`` rounds to one half.
+    inside the window. Original-scale restoration can retain the small
+    displacement from the midpoint even when ``mean_u`` rounds to one half.
     """
     lower, upper = np.broadcast_arrays(_array(a, "a"), _array(b, "b"))
     with np.errstate(over="ignore", under="ignore", divide="ignore", invalid="ignore"):

@@ -216,16 +216,123 @@ async function browserSmoke(executable) {
         variance,
       };
     })()`);
-    assert.match(calculator.originalVariance, /10/);
+    assert.match(calculator.originalVariance, /e-\d+|× 10/);
     assert.match(calculator.widthError, /log-density drop/i);
     assert.match(calculator.error, /endpoints|width/i);
     assert.equal(calculator.finalError, "");
     assert.match(calculator.logMass, /[−-]\d/);
-    assert.match(calculator.variance, /10/);
+    assert.match(calculator.variance, /e-\d+|× 10/);
     assert.match(calculator.modeStatus, /calculate moments/i);
     assert.equal(calculator.finalStatus, "");
+    const narrowMean = await evaluate(`(() => {
+      const mode = document.querySelector("#calc-mode");
+      mode.value = "endpoints";
+      mode.dispatchEvent(new Event("change"));
+      document.querySelector("#calc-a").value = "40";
+      document.querySelector("#calc-second").value = "40.000000001";
+      document.querySelector("#calc-rtol").value = "1e-12";
+      document.querySelector("#calculator-form").requestSubmit();
+      return {
+        display: document.querySelector("#calc-mean").textContent,
+        value: globalThis.GaussianWindow.windowMoments(40, 40.000000001).mean,
+      };
+    })()`);
+    const exportChecks = await evaluate(`(async () => {
+      const byId = id => document.getElementById(id);
+      const records = text => {
+        const [header, ...lines] = text.trimEnd().split("\\n");
+        const names = header.split(",");
+        return lines.map(line => Object.fromEntries(line.split(",")
+          .map((value, index) => [names[index], value])));
+      };
+      const clipboardDescriptor = Object.getOwnPropertyDescriptor(navigator, "clipboard");
+      const createObjectURL = URL.createObjectURL;
+      const anchorClick = HTMLAnchorElement.prototype.click;
+      const downloads = [];
+      let clipboard = "";
+      let nextBlob;
+      const clipboardStub = { writeText: async text => { clipboard = text; } };
+      Object.defineProperty(navigator, "clipboard", { configurable: true, value: clipboardStub });
+      URL.createObjectURL = blob => { nextBlob = blob; return "blob:test"; };
+      HTMLAnchorElement.prototype.click = function() { downloads.push(this.download); };
+      const copy = async id => {
+        byId(id).click();
+        await Promise.resolve();
+        return clipboard;
+      };
+      try {
+        const calcText = await copy("copy-calculator");
+        byId("download-calculator").click();
+        const calcDownload = await nextBlob.text();
+        const calc = records(calcText)[0];
+        const expected = globalThis.GaussianWindow.windowMoments(40, 40.000000001);
+        const calculatorMatches = ["mode", "a", "b", "explicit_width", "rtol", ...Object.keys(expected)]
+          .every((name, i) => Object.keys(calc)[i] === name) &&
+          calc.mode === "endpoints" && Number(calc.a) === 40 &&
+          Number(calc.b) === 40.000000001 && calc.explicit_width === "" &&
+          Number(calc.rtol) === 1e-12 &&
+          Object.entries(expected).every(([name, value]) => Object.is(Number(calc[name]), value));
+        const displayMatches = [...document.querySelectorAll("#calculator-output td[id]")]
+          .every(cell => Object.is(Number(cell.textContent), expected[cell.id.slice(5)]));
+
+        const oneRow = await copy("copy-grid");
+        byId("download-grid").click();
+        const allRows = await nextBlob.text();
+        const selected = records(oneRow)[0];
+        const reference = globalThis.GaussianWindowGrid.rows.find(row => row.a === 8 && row.nominalWidth === 0.1);
+        const momentNames = ["variance", "log_mass", "mean_u"];
+        const gridMatches = records(oneRow).length === 1 && records(allRows).length === 81 &&
+          Number(selected.a) === 8 && Number(selected.b) === 8.1 &&
+          momentNames.every(name => selected["reference_" + name] === reference.referenceDecimal[name]) &&
+          ["scipy", "r", "window"].every(method => momentNames.every(name => {
+            const result = reference[method][name];
+            const expected = result === null ? "" : Object.is(result, -0) ? "-0" : String(result);
+            return selected[method + "_" + name] === expected;
+          })) &&
+          oneRow.split("\\n")[0] ===
+            "a,b,nominal_width,represented_width,variance_ceiling,reference_variance,reference_log_mass,reference_mean_u,scipy_variance,scipy_log_mass,scipy_mean_u,r_variance,r_log_mass,r_mean_u,window_variance,window_log_mass,window_mean_u" &&
+          allRows.split("\\n").includes(oneRow.split("\\n")[1]);
+
+        clipboardStub.writeText = async () => { throw new Error("Clipboard permission denied."); };
+        await copy("copy-calculator");
+        const fallback = byId("calculator-copy-text");
+        const selectable = !fallback.hidden && fallback.value === calcText &&
+          fallback.selectionStart === 0 && fallback.selectionEnd === calcText.length;
+        byId("calc-a").dispatchEvent(new Event("input", { bubbles: true }));
+        const invalidated = fallback.hidden && byId("copy-calculator").disabled &&
+          byId("download-calculator").disabled;
+
+        clipboardStub.writeText = async text => { clipboard = text; };
+        byId("calc-mode").value = "width";
+        byId("calc-mode").dispatchEvent(new Event("change"));
+        byId("calc-a").value = "1e160";
+        byId("calc-second").value = "1e-161";
+        byId("calculator-form").requestSubmit();
+        const extreme = records(await copy("copy-calculator"))[0];
+        const retainsNonfinite = extreme.mode === "width" && extreme.b === "" &&
+          Number(extreme.explicit_width) === 1e-161 && extreme.log_mass === "-Infinity";
+
+        return { calculatorMatches, displayMatches, gridMatches, downloads, selectable, invalidated,
+          sameCalculatorCsv: calcText === calcDownload, retainsNonfinite };
+      } finally {
+        if (clipboardDescriptor) Object.defineProperty(navigator, "clipboard", clipboardDescriptor);
+        else delete navigator.clipboard;
+        URL.createObjectURL = createObjectURL;
+        HTMLAnchorElement.prototype.click = anchorClick;
+      }
+    })()`);
+    assert.deepEqual(exportChecks, {
+      calculatorMatches: true,
+      displayMatches: true,
+      gridMatches: true,
+      downloads: ["gaussian-window-result.csv", "gaussian-window-stress-grid.csv"],
+      selectable: true,
+      invalidated: true,
+      sameCalculatorCsv: true,
+      retainsNonfinite: true,
+    });
     const mobile = [];
-    for (const width of [390, 400]) {
+    for (const width of [390, 400, 320]) {
       await call("Emulation.setDeviceMetricsOverride", { width, height: 844, deviceScaleFactor: 1, mobile: true });
       mobile.push(await evaluate(`new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(() => {
         const chart = document.querySelector("#chart");
@@ -238,23 +345,27 @@ async function browserSmoke(executable) {
           chartOverflow: frame.scrollWidth > frame.clientWidth,
           cells: chart.querySelectorAll(".tile").length,
           tickCount: ticks.length,
-          readableTicks: ticks.every((tick, i) =>
-            tick.height >= 11 && (!i || ticks[i - 1].right < tick.left)),
+          readableTicks: ticks.every((tick, i) => tick.height >= 11 &&
+            ticks.slice(0, i).every(other => other.right <= tick.left ||
+              tick.right <= other.left || other.bottom <= tick.top || tick.bottom <= other.top)),
         });
       })))`));
     }
     assert.deepEqual({
       modeCleared: calculator.modeCleared,
       inputsCleared: calculator.inputsCleared,
+      displayedMean: Number(narrowMean.display),
       mobile,
     }, {
       modeCleared: true,
       inputsCleared: [true, true, true],
-      mobile: [390, 400].map(width => ({
+      displayedMean: narrowMean.value,
+      mobile: [390, 400, 320].map(width => ({
         width, pageOverflow: false, chartOverflow: false, cells: 81,
         tickCount: 11, readableTicks: true,
       })),
-    });
+    }, `Exact calculator mean is ${narrowMean.value} and the displayed mean was ${narrowMean.display}.`);
+    assert(narrowMean.value > 40 && narrowMean.value < 40.000000001);
     await evaluate('document.querySelector(".tile[aria-pressed=true]").focus()');
     await call("Input.dispatchKeyEvent", { type: "keyDown", key: "ArrowRight", code: "ArrowRight", windowsVirtualKeyCode: 39 });
     await call("Input.dispatchKeyEvent", { type: "keyUp", key: "ArrowRight", code: "ArrowRight", windowsVirtualKeyCode: 39 });
@@ -319,7 +430,7 @@ async function browserSmoke(executable) {
       rHidden: true, staleR: false,
       methods: ["Gaussian Window", "Adaptive quadrature", "SciPy"],
     }, `Precision and core-only regression: ${JSON.stringify({ precision, coreOnly })}`);
-    console.log("Chrome demo check passed (controls, calculator, precision, core-only data, mobile).");
+    console.log("Chrome demo check passed (controls, exact CSV, precision, core-only data, 320/390/400px).");
   } finally {
     if (socket) socket.close();
     chrome.kill();

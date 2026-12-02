@@ -55,3 +55,24 @@ test("reported bound respects a tolerance verified in exact arithmetic", () => {
   assert.ok(result.variance_quadrature_rel_bound <= rtol);
   assert.ok(result.log_variance_quadrature_rel_bound <= Math.log(rtol));
 });
+
+test("tiny means round on the mode side of the exact midpoint", () => {
+  const h = Number.MIN_VALUE;
+  for (const [a, b, expected] of [[0.01, 0.010000000000000002, 0.01], [0, 3*h, h], [-h, 4*h, h]]) {
+    assert.equal(windowMoments(a, b).mean, expected);
+    assert.equal(windowMoments(-b, -a).mean, -expected);
+    assert.equal(windowMomentsFromWidth(a, b-a).mean, expected);
+    assert.equal(windowMomentsFromWidth(-b, b-a).mean, -expected);
+  }
+});
+
+test("width input preserves a mean shift even if upper endpoints round equally", () => {
+  const a = 0.01;
+  const b = 0.010000000000000002;
+  const gap = b - a;
+  const smaller = gap - gap * Number.EPSILON / 2;
+  const larger = gap + gap * Number.EPSILON;
+  assert.equal(a + smaller, a + larger);
+  assert.equal(windowMomentsFromWidth(a, smaller).mean, a);
+  assert.equal(windowMomentsFromWidth(a, larger).mean, b);
+});

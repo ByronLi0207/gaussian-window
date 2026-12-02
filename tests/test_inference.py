@@ -122,3 +122,55 @@ def test_selected_temperature_likelihood_exercises_adaptive_fallback() -> None:
     assert 0 < reference["selected_local_slope_se"] < 1
     assert abs(policy["location_hat_c"] - reference["location_hat_c"]) < 1e-9
     assert abs(scipy["location_hat_c"] - reference["location_hat_c"]) < 1e-8
+
+
+def test_weather_decomposes_location_error_for_the_same_binary64_score() -> None:
+    _, package, scipy = inference.weather_fit()
+    assert package["solver_xtol_c"] == 1e-14
+    assert package["loose_solver_xtol_c"] == 2e-12
+    assert package["loose_solver_abs_error_vs_mp_c"] > 2e-14
+    assert package["location_abs_error_vs_mp"] < 1e-14
+    assert scipy["location_abs_error_vs_mp"] < scipy["loose_solver_abs_error_vs_mp_c"]
+    for row in (package, scipy):
+        for prefix in ("", "loose_"):
+            actual = row[f"{prefix}signed_location_error_c"]
+            termination = row[f"{prefix}solver_residual_location_component_c"]
+            arithmetic = row[f"{prefix}score_arithmetic_location_component_c"]
+            assert termination + arithmetic == pytest.approx(actual, abs=2e-26)
+
+
+def test_likelihood_ratio_compares_the_same_local_likelihood_at_fit_and_truth() -> None:
+    fits = np.array([0.0, 1.0])
+    means = np.array([0.5, 1 / np.expm1(1)])
+    results = inference.likelihood_ratio_statistics(fits, means, 0.0, 1e-6, 128)
+    exponential_limit = 2 * 128 * (means[1] - math.log(math.expm1(1)))
+    assert results[0] == 0.0
+    assert results[1] == pytest.approx(exponential_limit, abs=2e-11)
+
+
+def test_paired_coverage_tracks_availability_and_paired_monte_carlo_error() -> None:
+    rows = inference.paired_coverage(
+        np.array([True, False, True, True]),
+        np.array([False, True, True, True]),
+        np.array([True, True, True, False]),
+        np.ones(4, dtype=bool),
+    )
+    all_fits, both = rows
+    assert all_fits["n_pairs"] == 4
+    assert all_fits["n_both_available"] == 3
+    assert all_fits["first_only_covered"] == 1
+    assert all_fits["second_only_covered"] == 2
+    assert all_fits["coverage_difference"] == -0.25
+    assert all_fits["paired_mcse"] == pytest.approx(np.std([1, -1, 0, -1], ddof=1) / 2)
+    assert both["n_pairs"] == 3
+    assert both["coverage_difference"] == 0
+    assert both["paired_mcse"] == pytest.approx(1 / math.sqrt(3))
+
+
+def test_paired_confidence_interval_remains_nonzero_at_all_ties() -> None:
+    all_ties = np.ones(600, dtype=bool)
+    row = inference.paired_coverage(all_ties, all_ties, all_ties, all_ties)[0]
+    upper = 1 - (0.05 / 4) ** (1 / 600)
+    assert row["paired_mcse"] == 0
+    assert row["coverage_diff_mc95_lower"] == pytest.approx(-upper)
+    assert row["coverage_diff_mc95_upper"] == pytest.approx(upper)

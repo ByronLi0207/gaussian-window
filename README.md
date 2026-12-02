@@ -68,8 +68,8 @@ Here $D(u)$ is the log-density drop from the mode. Positivity and polynomial exa
 ## Validation
 
 - The [matched-input accuracy table](validation/accuracy.csv) records log-mass, mean, and variance differences against a high-precision reference. Cases include nearly symmetric windows crossing zero and explicit widths far smaller than the spacing of the tail anchor. The [bound study](validation/bound_study.csv) varies order where the truncation error can be measured independently of binary64 arithmetic.
-- The [comparison guide](validation/README.md#comparators-and-timing) covers SciPy, R `truncnorm`, the stable truncated Gaussian Torch package, and Apache Commons Statistics. The timing study uses warmed scalar calls and three batch sizes. It compares pointwise and vector-valued adaptive quadrature, fixed Gauss–Legendre, and a fixed density series. Reports list the observed errors, output fields, and timings for each workload.
-- The [statistical checks](validation/README.md#statistical-consequences) examine a hard-truncated Gaussian location likelihood with known scale, and a separate rounded-temperature working likelihood. These examples check how variance error propagates to Wald intervals and how a scaled adaptive fallback handles a selection band in public rounded records.
+- The [comparison guide](validation/README.md#comparators-and-timing) covers SciPy, R `truncnorm`, the stable truncated Gaussian Torch package, and Apache Commons Statistics. The timing study uses warmed scalar calls and three batch sizes. It includes a wider holdout and compares equal-output fixed Gauss–Legendre and density series alongside the adaptive and native implementations. Reports list the observed errors, output fields, and timings for each workload.
+- The [statistical checks](validation/README.md#statistical-consequences) examine a hard-truncated Gaussian location likelihood with known scale, and a separate rounded-temperature working likelihood. These examples compare Wald and likelihood-ratio coverage on paired fits, and check a scaled adaptive fallback on a selection band in public rounded records.
 
 ## Limitations
 

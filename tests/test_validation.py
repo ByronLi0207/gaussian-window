@@ -106,6 +106,13 @@ def test_headline_bound_study_resolves_tenth_order_error():
         expected = float(abs(mp_quadrature(case, order=10)[2] / reference(case)[2] - 1))
     assert 1e-107 < expected < 1e-105
     assert target["high_precision_rule_relative_error"] == pytest.approx(expected, rel=1e-10, abs=0)
+    component_sum = (
+        target["high_precision_rule_relative_error"]
+        + target["stored_rule_relative_error_component"]
+        + target["arithmetic_relative_error_component"]
+    )
+    assert target["observed_relative_error_component_sum"] == pytest.approx(component_sum, abs=0)
+    assert target["binary64_relative_error_total"] <= component_sum * (1 + 1e-15)
 
 
 def test_benchmark_batch_sizes_preserve_identical_fixture_mix():
@@ -167,5 +174,80 @@ def test_fixed_methods_calibrate_off_grid_then_meet_same_timed_targets():
         assert tested[-1]["meets_all_targets"]
         assert all(not record["meets_all_targets"] for record in tested[:-1])
         assert meets_empirical_targets(
-            measured_quality(grid, *fixed_values(method, a, b, resolution))
+            measured_quality(grid, *fixed_values(method, a, b, resolution)), len(grid)
         )
+
+
+@pytest.mark.parametrize(("anchor", "width"), [(1e8, 0.01), (1e6, 2.0), (-1e6 - 2, 2.0)])
+def test_scaled_adaptive_fallback_resolves_a_steep_tail(anchor, width):
+    from baselines import adaptive_moments
+
+    result = adaptive_moments(anchor, width)
+    with mp.workdps(90):
+        rate = mp.mpf(abs(anchor if anchor > 0 else anchor + width))
+
+        def density(t):
+            return mp.exp(-t - (t / rate) ** 2 / 2)
+
+        z = mp.quad(density, [0, 1, 10, 100])
+        mean = mp.quad(lambda t: t * density(t), [0, 1, 10, 100]) / z
+        var = mp.quad(lambda t: (t - mean) ** 2 * density(t), [0, 1, 10, 100]) / z
+        log_mass = -(rate**2) / 2 - mp.log(2 * mp.pi) / 2 - mp.log(rate) + mp.log(z)
+        expected_mean_u = mean / (mp.mpf(width) * rate)
+        if anchor < 0:
+            expected_mean_u = 1 - expected_mean_u
+        assert result.log_mass == float(log_mass)
+        assert result.mean_u == pytest.approx(float(expected_mean_u), rel=1e-13, abs=0)
+        assert result.variance == pytest.approx(float(var / rate**2), rel=1e-13, abs=0)
+
+
+@pytest.mark.parametrize("radius", [1e-80, float.fromhex("0x0.0000000000001p-1022")])
+def test_scipy_log_mass_keeps_tiny_crossing_intervals(radius):
+    from baselines import scipy_log_mass
+
+    with mp.workdps(90):
+        expected = float(mp.log(mp.erf(mp.mpf(radius) / mp.sqrt(2))))
+    assert scipy_log_mass(-radius, radius) == pytest.approx(expected, rel=0, abs=2e-13)
+
+
+def test_empirical_targets_require_finite_results_for_every_window():
+    from benchmark import measured_quality, meets_empirical_targets
+
+    target = {f"reference_{name}_decimal": "0.5" for name in ("log_mass", "mean_u", "variance_u")}
+    good = [0.5, 0.5]
+    incomplete = [0.5, float("nan")]
+    quality = measured_quality([target, target], good, good, incomplete)
+    assert quality["finite_variance_u_rel_error_records"] == 1
+    assert quality["max_variance_u_rel_error"] == 0
+    assert not meets_empirical_targets(quality, 2)
+
+
+def test_calibrated_fixed_methods_cover_the_wider_holdout_window():
+    from benchmark import calibrate_fixed_methods, fixed_values
+
+    case = Case.endpoints("holdout", "test", 0.0, 1.4)
+    with mp.workdps(110):
+        oracle = float(reference(case)[2])
+    old_variance = float(case.moments(order=7).variance_u)
+    assert abs(old_variance / oracle - 1) > 1e-12
+    choices, _, _ = calibrate_fixed_methods()
+    for method, resolution in choices.items():
+        log_mass, mean, variance = fixed_values(method, case.a, case.b, resolution)
+        assert np.isfinite(log_mass)
+        assert 0 < mean < 1
+        assert abs(float(variance) / oracle - 1) <= 1e-14
+
+
+def test_interleaved_timings_use_seeded_order_for_each_repetition():
+    from random import Random
+
+    from benchmark import SAMPLES, sample_interleaved
+
+    operations = {key: (lambda: 1, 1) for key in "abc"}
+    measured = sample_interleaved(operations, Random(2026))
+    repeated = sample_interleaved(operations, Random(2026))
+    positions = [item[2] for item in measured.values()]
+    assert positions == [item[2] for item in repeated.values()]
+    assert all(set(block) == {1, 2, 3} for block in zip(*positions, strict=True))
+    assert any(len(set(path)) > 1 for path in positions)
+    assert all(len(item[0]) == SAMPLES for item in measured.values())

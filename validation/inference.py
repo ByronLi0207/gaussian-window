@@ -13,11 +13,12 @@ from pathlib import Path
 import mpmath as mp
 import numpy as np
 from baselines import adaptive_moments as scaled_adaptive_moments
+from baselines import scipy_log_mass
 from numpy.typing import NDArray
 from scipy.integrate import quad
 from scipy.optimize import brentq
-from scipy.special import log_ndtr, ndtri
-from scipy.stats import truncnorm
+from scipy.special import ndtri
+from scipy.stats import beta, truncnorm
 
 from gaussian_window import window_moments
 
@@ -27,6 +28,7 @@ REPLICATES = 600
 OBSERVATIONS = 512
 NOMINAL_COVERAGE = 0.95
 WALD_QUANTILE = float(ndtri((1 + NOMINAL_COVERAGE) / 2))
+LR_CUTOFF = WALD_QUANTILE**2
 MP_DIGITS = 80
 HARD_ANCHORS = (0.0, 5.0, 8.0, 20.0, 40.0)
 HARD_WIDTHS = (1e-2, 1e-3, 1e-4, 1e-5, 1e-6, 1e-7, 1e-8)
@@ -36,6 +38,14 @@ SLOPE_SAMPLE_SIZES = (128, 1024)
 SLOPE_WIDTH = 0.01
 BIN_WIDTH_C = 0.1
 SELECTED_CENTERS_C = (-0.2, 0.2)
+WEATHER_SOLVER_XTOL = 1e-14
+WEATHER_LOOSE_SOLVER_XTOL = 2e-12
+WEATHER_SOLVER_RTOL = 4 * np.finfo(float).eps
+PAIRED_CONTRASTS = (
+    ("gaussian_window", "scipy"),
+    ("gaussian_window_adaptive_fallback", "gaussian_window"),
+    ("likelihood_ratio", "adaptive_reference"),
+)
 
 
 def write_table(name: str, rows: list[dict]) -> None:
@@ -190,6 +200,76 @@ def coverage_metrics(successes: int, available: int, replicates: int) -> dict[st
     return dict(zip(names, values, strict=True))
 
 
+def paired_coverage(
+    first_covered: NDArray,
+    second_covered: NDArray,
+    first_available: NDArray,
+    second_available: NDArray,
+) -> list[dict]:
+    """Compare paired coverage with explicit all-fit and both-available denominators."""
+    first = first_covered & first_available
+    second = second_covered & second_available
+    common = first_available & second_available
+    tail = (1 - NOMINAL_COVERAGE) / 4
+
+    def category_interval(count: int, size: int) -> tuple[float, float]:
+        # Allocate half of the total error budget to each discordance category.
+        lower = 0.0 if count == 0 else float(beta.ppf(tail, count, size - count + 1))
+        upper = 1.0 if count == size else float(beta.isf(tail, count + 1, size - count))
+        return lower, upper
+
+    context = {
+        "replicates": len(first),
+        "first_available": int(first_available.sum()),
+        "second_available": int(second_available.sum()),
+        "n_both_available": int(common.sum()),
+    }
+    rows = []
+    for denominator, mask in (("all_replicates", np.ones_like(common)), ("both_available", common)):
+        x, y = first[mask], second[mask]
+        size = len(x)
+        plus = int((x & ~y).sum())
+        minus = int((y & ~x).sum())
+        difference = (plus - minus) / size if size else None
+        delta = x.astype(int) - y.astype(int)
+        mcse = float(delta.std(ddof=1) / math.sqrt(size)) if size > 1 else None
+        lower, upper = None, None
+        if size:
+            plus_l, plus_u = category_interval(plus, size)
+            minus_l, minus_u = category_interval(minus, size)
+            lower, upper = plus_l - minus_u, plus_u - minus_l
+        rows.append(
+            {
+                **context,
+                "denominator": denominator,
+                "n_pairs": size,
+                "first_only_covered": plus,
+                "second_only_covered": minus,
+                "both_covered": int((x & y).sum()),
+                "neither_covered": int((~x & ~y).sum()),
+                "coverage_difference": difference,
+                "paired_mcse": mcse,
+                "coverage_diff_mc95_lower": lower,
+                "coverage_diff_mc95_upper": upper,
+            }
+        )
+    return rows
+
+
+def likelihood_ratio_statistics(
+    fits: NDArray, means: NDArray, eta_true: float, width: float, observations: int
+) -> NDArray:
+    """Evaluate the profile likelihood-ratio statistic at the generating slope."""
+    true_normalizer = local_reference(eta_true, width)[0]
+    fitted_normalizers = np.asarray([local_reference(eta, width)[0] for eta in fits])
+    statistics = (
+        2 * observations * ((fits - eta_true) * means - fitted_normalizers + true_normalizer)
+    )
+    if np.any(statistics < -1e-10):
+        raise ValueError("A fitted likelihood is below the likelihood at the generating slope")
+    return np.maximum(statistics, 0.0)
+
+
 def curvature_grid() -> list[dict]:
     rows = []
     for a in HARD_ANCHORS:
@@ -281,8 +361,8 @@ def fill_outside_scope(
     return result
 
 
-def coverage_rows() -> tuple[list[dict], list[dict]]:
-    summaries, details = [], []
+def coverage_rows() -> tuple[list[dict], list[dict], list[dict]]:
+    summaries, details, contrasts = [], [], []
     designs = coverage_designs()
     seeds = np.random.SeedSequence(SEED).spawn(len(designs))
     for design, seed in zip(designs, seeds, strict=True):
@@ -315,10 +395,15 @@ def coverage_rows() -> tuple[list[dict], list[dict]]:
         )
         policy_vars = fill_outside_scope(lower, upper, package_vars, package_in_scope)
         scipy_vars = scipy_moments(lower, upper)[1]
+        likelihood_ratios = likelihood_ratio_statistics(
+            fits, means, eta_true, width, design.observations
+        )
 
-        mle_errors, ll_errors, ref_errors = [], [], []
+        mle_errors, ll_errors, ref_errors, lr_errors = [], [], [], []
         with mp.workdps(MP_DIGITS):
             mp_width = mp.mpf(width)
+            mp_truth = -mp.mpf(a) * mp_width
+            mp_true_j = high_precision_local(mp_truth, mp_width)[0]
             for i in (0, REPLICATES // 2, REPLICATES - 1):
                 target = mp.mpf(float(means[i]))
                 e = float(fits[i])
@@ -330,27 +415,43 @@ def coverage_rows() -> tuple[list[dict], list[dict]]:
                 ll_errors.append(abs(local_reference(e, width)[0] - float(exact_log_j)))
                 ref = high_precision_variance(float(lower[i]), float(upper[i]))
                 ref_errors.append(abs(float(ref_vars[i]) / ref - 1))
+                mp_fit_j = high_precision_local(mp_eta, mp_width)[0]
+                mp_lr = (
+                    2 * design.observations * ((mp_eta - mp_truth) * target - mp_fit_j + mp_true_j)
+                )
+                lr_errors.append(abs(float(likelihood_ratios[i]) - float(mp_lr)))
         assert max(mle_errors) < 1e-11
         assert max(ll_errors) < 1e-12
         assert max(ref_errors) < 1e-12
+        assert max(lr_errors) < 1e-10
         assert (
             np.max(abs(package_vars[package_in_scope] / ref_vars[package_in_scope] - 1), initial=0)
             < 1e-12
         )
         assert np.max(abs(policy_vars / ref_vars - 1)) < 1e-12
 
-        for method, variances in (
+        outcomes = {}
+        reference_se = width / np.sqrt(design.observations * ref_vars)
+        for method, variance_outputs in (
             ("adaptive_reference", ref_vars),
             ("gaussian_window", package_vars),
             ("gaussian_window_adaptive_fallback", policy_vars),
             ("scipy", scipy_vars),
+            ("likelihood_ratio", None),
         ):
-            finite, available, possible = variance_status(variances, aligned_width)
             fallback_rows = (~package_in_scope) & (method == "gaussian_window_adaptive_fallback")
             ses = np.full(REPLICATES, np.nan)
-            ses[available] = width / np.sqrt(design.observations * variances[available])
-            reference_se = width / np.sqrt(design.observations * ref_vars)
-            covered = available & (abs(fits - eta_true) <= WALD_QUANTILE * ses)
+            if variance_outputs is None:
+                variances = np.full(REPLICATES, np.nan)
+                finite = possible = np.zeros(REPLICATES, dtype=bool)
+                available = np.isfinite(likelihood_ratios)
+                covered = available & (likelihood_ratios <= LR_CUTOFF)
+            else:
+                variances = variance_outputs
+                finite, available, possible = variance_status(variances, aligned_width)
+                ses[available] = width / np.sqrt(design.observations * variances[available])
+                covered = available & (abs(fits - eta_true) <= WALD_QUANTILE * ses)
+            outcomes[method] = covered, available
             count = int(available.sum())
             cover_count = int(covered.sum())
             summaries.append(
@@ -361,6 +462,7 @@ def coverage_rows() -> tuple[list[dict], list[dict]]:
                     "binary_width": width,
                     "simulation_family": design.family,
                     "method": method,
+                    "interval_kind": "likelihood_ratio" if variance_outputs is None else "wald",
                     "seed": SEED,
                     "child_seed_index": seed.spawn_key[0],
                     "replicates": REPLICATES,
@@ -369,8 +471,12 @@ def coverage_rows() -> tuple[list[dict], list[dict]]:
                     "mle_bias_eta": float(np.mean(fits - eta_true)),
                     "mle_bias_mcse_eta": float(np.std(fits, ddof=1) / math.sqrt(REPLICATES)),
                     "available_intervals": count,
-                    "finite_variance_outputs": int(finite.sum()),
-                    "possible_moment_outputs": int(possible.sum()),
+                    "finite_variance_outputs": int(finite.sum())
+                    if variance_outputs is not None
+                    else None,
+                    "possible_moment_outputs": int(possible.sum())
+                    if variance_outputs is not None
+                    else None,
                     "outside_package_scope_fits": outside_package_scope,
                     "adaptive_fallback_calls": int(fallback_rows.sum()),
                     "median_abs_fitted_lower": median_abs_fitted_lower,
@@ -378,7 +484,7 @@ def coverage_rows() -> tuple[list[dict], list[dict]]:
                     "covered": cover_count,
                     **coverage_metrics(cover_count, count, REPLICATES),
                     "median_se_ratio": float(np.median(ses[available] / reference_se[available]))
-                    if count
+                    if count and variance_outputs is not None
                     else None,
                     "max_alignment_width_rel_error": float(np.max(abs(aligned_width / width - 1))),
                     "high_precision_digits": MP_DIGITS,
@@ -386,6 +492,7 @@ def coverage_rows() -> tuple[list[dict], list[dict]]:
                     "max_mle_abs_error_vs_mp": max(mle_errors),
                     "max_log_normalizer_abs_error_vs_mp": max(ll_errors),
                     "max_reference_var_rel_error_vs_mp": max(ref_errors),
+                    "max_lr_statistic_abs_error_vs_mp": max(lr_errors),
                 }
             )
             for i, estimate in enumerate(fits):
@@ -400,6 +507,7 @@ def coverage_rows() -> tuple[list[dict], list[dict]]:
                         "replicate": i + 1,
                         "eta_hat": float(estimate),
                         "sample_mean_u": float(means[i]),
+                        "lr_statistic_at_truth": float(likelihood_ratios[i]),
                         "aligned_a": float(lower[i]),
                         "aligned_b": float(upper[i]),
                         "fitted_log_density_drop": float(fitted_drop[i]),
@@ -407,13 +515,37 @@ def coverage_rows() -> tuple[list[dict], list[dict]]:
                         "variance": finite_or_empty(variances[i]),
                         "se_eta": finite_or_empty(ses[i]),
                         "available": bool(available[i]),
-                        "finite_variance": bool(finite[i]),
-                        "possible_variance": bool(possible[i]),
+                        "finite_variance": bool(finite[i])
+                        if variance_outputs is not None
+                        else None,
+                        "possible_variance": bool(possible[i])
+                        if variance_outputs is not None
+                        else None,
                         "used_adaptive_fallback": bool(fallback_rows[i]),
                         "covered": bool(covered[i]),
                     }
                 )
-    return summaries, details
+        for first, second in PAIRED_CONTRASTS:
+            first_covered, first_available = outcomes[first]
+            second_covered, second_available = outcomes[second]
+            pair_rows = paired_coverage(
+                first_covered, second_covered, first_available, second_available
+            )
+            contrasts.extend(
+                {
+                    "simulation_family": design.family,
+                    "generated_lower": a,
+                    "generated_upper": generated_upper,
+                    "nominal_width": nominal_width,
+                    "sample_size": design.observations,
+                    "eta_true": eta_true,
+                    "first_method": first,
+                    "second_method": second,
+                    **row,
+                }
+                for row in pair_rows
+            )
+    return summaries, details, contrasts
 
 
 def endpoint_sensitivity(replications: list[dict]) -> list[dict]:
@@ -517,12 +649,8 @@ def weather_moments(a: NDArray, b: NDArray, method: str) -> tuple[NDArray, NDArr
         result = window_moments(a, b)
         return np.asarray(result.log_mass), np.asarray(result.mean), np.asarray(result.variance)
     if method == "scipy":
-        lower = np.where(a > 0, -b, a)
-        upper = np.where(a > 0, -a, b)
-        big = log_ndtr(upper)
-        mass = big + np.log(-np.expm1(log_ndtr(lower) - big))
         mean, var = scipy_moments(a, b)
-        return mass, mean, var
+        return scipy_log_mass(a, b), mean, var
     if method == "gaussian_window_adaptive_fallback":
         eligible = fitted_window_scope(a, b)[1]
         mass, mean, variance = (np.empty_like(a) for _ in range(3))
@@ -583,6 +711,48 @@ def mp_rounded_likelihood(location: mp.mpf, inputs: FitInputs) -> tuple[mp.mpf, 
     return ll, score / scale, hessian / scale**2
 
 
+def weather_location_error_components(
+    fit: float | None,
+    binary_score: float | None,
+    reference: mp.mpf,
+    reference_hessian: mp.mpf,
+    inputs: FitInputs,
+    *,
+    prefix: str = "",
+) -> dict[str, float | None]:
+    names = (
+        "exact_score_at_fit",
+        "binary64_score_at_fit",
+        "binary64_score_minus_exact_at_fit",
+        "signed_location_error_c",
+        "solver_residual_location_component_c",
+        "score_arithmetic_location_component_c",
+        "location_linearization_remainder_c",
+    )
+    keys = tuple(prefix + name for name in names)
+    if fit is None or binary_score is None:
+        return dict.fromkeys(keys)
+    location = mp.mpf(fit)
+    exact_score = mp_rounded_likelihood(location, inputs)[1]
+    score_delta = mp.mpf(binary_score) - exact_score
+    signed_error = location - reference
+    # The exact score at the fit is its binary64 residual minus the score
+    # evaluation error. Divide both terms by the same exact local slope.
+    residual_effect = mp.mpf(binary_score) / reference_hessian
+    arithmetic_effect = -score_delta / reference_hessian
+    remainder = signed_error - residual_effect - arithmetic_effect
+    measured = (
+        exact_score,
+        binary_score,
+        score_delta,
+        signed_error,
+        residual_effect,
+        arithmetic_effect,
+        remainder,
+    )
+    return dict(zip(keys, (float(x) for x in measured), strict=True))
+
+
 def weather_fit(*, selected: bool = False) -> list[dict]:
     source = HERE / "data" / "hourly_temperature_2024_01.csv"
     with source.open(encoding="utf-8-sig", newline="") as stream:
@@ -627,6 +797,9 @@ def weather_fit(*, selected: bool = False) -> list[dict]:
             score_at_fit: float | mp.mpf,
             hessian: float | mp.mpf,
             se: float | mp.mpf,
+            *,
+            loose_fit: float | None = None,
+            loose_score: float | None = None,
         ) -> dict:
             fallback_calls, selection_fallback = 0, False
             selection_drop, local_slope, local_slope_se = None, None, None
@@ -642,6 +815,7 @@ def weather_fit(*, selected: bool = False) -> list[dict]:
                 slope_scale = selection_h / mp.mpf(scale) ** 2
                 local_slope = float((fit - selection_a) * slope_scale)
                 local_slope_se = float(se * slope_scale)
+            is_reference = method == "mp_reference"
             return {
                 "method": method,
                 "observations": len(data),
@@ -664,24 +838,54 @@ def weather_fit(*, selected: bool = False) -> list[dict]:
                 "reference_location_hat_c_decimal": mp.nstr(reference, MP_DIGITS),
                 "reference_score_residual_abs": mp.nstr(abs(ref_score), 8),
                 "old_endpoint_rounded_reference_location_error_c": old_error,
+                "solver_xtol_c": None if is_reference else WEATHER_SOLVER_XTOL,
+                "solver_rtol": None if is_reference else WEATHER_SOLVER_RTOL,
+                "loose_solver_xtol_c": None if is_reference else WEATHER_LOOSE_SOLVER_XTOL,
+                "loose_solver_location_hat_c": loose_fit,
+                "loose_solver_abs_error_vs_mp_c": (
+                    None if loose_fit is None else float(abs(mp.mpf(loose_fit) - reference))
+                ),
                 "location_abs_error_vs_mp": (
-                    0.0 if method == "mp_reference" else float(abs(mp.mpf(fit) - reference))
+                    0.0 if is_reference else float(abs(mp.mpf(fit) - reference))
                 ),
                 "log_likelihood_abs_error_vs_mp": float(abs(mp.mpf(ll) - ref_ll)),
                 "se_abs_error_vs_mp": float(abs(mp.mpf(se) - ref_se)),
+                **weather_location_error_components(
+                    None if is_reference else float(fit),
+                    None if is_reference else float(score_at_fit),
+                    reference,
+                    ref_hessian,
+                    inputs,
+                ),
+                **weather_location_error_components(
+                    loose_fit, loose_score, reference, ref_hessian, inputs, prefix="loose_"
+                ),
             }
 
         rows = [result_row("mp_reference", reference, ref_ll, ref_score, ref_hessian, ref_se)]
         package_method = "gaussian_window_adaptive_fallback" if selected else "gaussian_window"
         for method in (package_method, "scipy"):
-            fit = brentq(
-                lambda mu, backend: rounded_likelihood(mu, inputs, backend)[1],
-                *bracket,
-                args=(method,),
-                xtol=1e-14 if selected else 2e-12,
+
+            def binary_score(mu: float, backend: str = method) -> float:
+                return rounded_likelihood(mu, inputs, backend)[1]
+
+            fit = brentq(binary_score, *bracket, xtol=WEATHER_SOLVER_XTOL, rtol=WEATHER_SOLVER_RTOL)
+            loose_fit = brentq(
+                binary_score, *bracket, xtol=WEATHER_LOOSE_SOLVER_XTOL, rtol=WEATHER_SOLVER_RTOL
             )
             ll, score_at_fit, hessian = rounded_likelihood(fit, inputs, method)
-            rows.append(result_row(method, fit, ll, score_at_fit, hessian, 1 / math.sqrt(-hessian)))
+            rows.append(
+                result_row(
+                    method,
+                    fit,
+                    ll,
+                    score_at_fit,
+                    hessian,
+                    1 / math.sqrt(-hessian),
+                    loose_fit=loose_fit,
+                    loose_score=binary_score(loose_fit),
+                )
+            )
 
     assert rows[1]["location_abs_error_vs_mp"] < 1e-9
     assert rows[1]["se_abs_error_vs_mp"] < (1e-8 if selected else 1e-10)
@@ -690,13 +894,14 @@ def weather_fit(*, selected: bool = False) -> list[dict]:
 
 def main() -> None:
     grid = curvature_grid()
-    coverage, replications = coverage_rows()
+    coverage, replications, contrasts = coverage_rows()
     sensitivity = endpoint_sensitivity(replications)
     weather = weather_fit()
     weather_selected = weather_fit(selected=True)
     write_table("hard_window_curvature.csv", grid)
     write_table("hard_window_coverage.csv", coverage)
     write_table("hard_window_replications.csv", replications)
+    write_table("hard_window_paired.csv", contrasts)
     write_table("endpoint_sensitivity.csv", sensitivity)
     write_table("weather_fit.csv", weather)
     write_table("weather_selected_fit.csv", weather_selected)
@@ -705,6 +910,10 @@ def main() -> None:
         "replicates_per_design": REPLICATES,
         "narrow_window_observations_per_replicate": OBSERVATIONS,
         "nominal_coverage": NOMINAL_COVERAGE,
+        "likelihood_ratio_chi_square_cutoff": LR_CUTOFF,
+        "paired_coverage_intervals": (
+            "Bonferroni combination of exact binomial intervals for the two discordance categories"
+        ),
         "reference_decimal_digits": MP_DIGITS,
         "nominal_location_grid_cases": len(grid),
         "hard_window_cases": len(coverage_designs()),
