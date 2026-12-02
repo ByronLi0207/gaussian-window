@@ -61,6 +61,42 @@ def test_broadcasting_and_left_right_reflection() -> None:
     np.testing.assert_allclose(right.log_mass, left.log_mass, rtol=0, atol=9e-16)
 
 
+def test_mean_preserves_one_ulp_asymmetry_across_zero() -> None:
+    upper = math.nextafter(1.0, math.inf)
+    # Closed-form conditional normal mean at the exact binary64 endpoints,
+    # evaluated independently in 80-decimal-digit arithmetic.
+    expected = 7.870092413622207e-17
+    result = window_moments([-1.0, -upper], [upper, 1.0])
+
+    np.testing.assert_allclose(result.mean, [expected, -expected], rtol=2e-14, atol=0)
+
+
+def test_anchored_crossing_mean_uses_unrounded_midpoint() -> None:
+    anchor = -math.nextafter(1.0, 0.0)
+    # The width defines an upper endpoint halfway between two binary64 values.
+    assert anchor + 2.0 == 1.0
+    result = window_moments_from_width(anchor, 2.0)
+    assert result.mean == pytest.approx(7.870092413622207e-17, rel=2e-14, abs=0)
+
+
+def test_tiny_crossing_window_retains_representable_nonzero_mean() -> None:
+    upper = math.nextafter(1e-200, math.inf)
+    result = window_moments(-1e-200, upper)
+    assert result.mean == pytest.approx(7.252088799648895e-217, rel=2e-14, abs=0)
+
+
+def test_crossing_mean_respects_explicit_coarse_rule() -> None:
+    a, b = -1.3, 0.5
+    midpoint = (a + b) / 2
+    radius = (b - a) / (2 * math.sqrt(3))
+    left_node, right_node = midpoint - radius, midpoint + radius
+    left_weight = math.exp(-0.5 * left_node**2)
+    right_weight = math.exp(-0.5 * right_node**2)
+    expected = (left_node * left_weight + right_node * right_weight) / (left_weight + right_weight)
+
+    assert window_moments(a, b, order=2).mean == pytest.approx(expected, abs=2e-16)
+
+
 def test_strict_binary_endpoint_density_boundary() -> None:
     just_outside = math.sqrt(2)
     just_inside = math.nextafter(just_outside, 0)
@@ -217,3 +253,32 @@ def test_complex_and_incompatible_shapes_are_rejected() -> None:
         window_moments([1j], 1)
     with pytest.raises(ValueError, match="shape mismatch"):
         window_moments(np.zeros(2), np.ones(3))
+
+
+@pytest.mark.parametrize(
+    "complex_object",
+    [
+        np.array(np.complex128(0.5 + 2j), dtype=object),
+        np.array([0.0, np.complex64(0.5 + 2j)], dtype=object),
+        np.array(np.complex64(0.5 + 0j), dtype=object),
+    ],
+)
+def test_complex_scalars_in_object_arrays_are_rejected(complex_object: np.ndarray) -> None:
+    with pytest.raises(ValueError, match="a must be real"):
+        window_moments(complex_object, 1.0)
+    with pytest.raises(ValueError, match="width must be real"):
+        window_moments_from_width(0.0, complex_object)
+
+
+def test_complex_zero_dimensional_arrays_in_object_arrays_are_rejected() -> None:
+    endpoints = np.empty(1, dtype=object)
+    endpoints[0] = np.array(0.5 + 2j)
+    with pytest.raises(ValueError, match="b must be real"):
+        window_moments(0.0, endpoints)
+
+
+def test_real_scalars_in_object_arrays_are_accepted() -> None:
+    endpoints = np.array([np.float64(0.5), 0.6], dtype=object)
+    np.testing.assert_array_equal(
+        window_moments(0.0, endpoints).mean, window_moments(0.0, [0.5, 0.6]).mean
+    )

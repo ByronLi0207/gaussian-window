@@ -112,29 +112,32 @@ def portfolio_cover() -> None:
         methods.append(("R truncnorm", counts["r"], COLORS["neutral"]))
     methods.append(("Gaussian Window", counts["package"], COLORS["main"]))
     names, values, colors = zip(*methods, strict=True)
-    bars = ax.barh(names, values, color=colors, height=0.42)
+    bars = ax.barh(names, values, color=colors, height=0.52)
     label_bars(ax, bars, fmt="{:.0f}", pad=1.8)
     for index, value in enumerate(values):
         if value == 0:
             ax.scatter(0, index, s=22, color=colors[index], zorder=3, clip_on=False)
     ax.set_xlim(0, total)
     ax.set_ylim(len(names) - 0.45, -0.55)
-    ax.set_xticks(range(0, total + 1, 20))
-    style_axes(ax)
-    ax.tick_params(axis="y", labelsize=11, colors=COLORS["ink"], pad=10)
+    ax.set_xticks([])
+    style_axes(ax, grid_axis=None)
+    ax.axvline(0, color=COLORS["grid"], lw=0.7, zorder=0)
+    ax.tick_params(axis="y", labelsize=12, colors=COLORS["ink"], pad=10)
     finish(
         fig,
         note="Impossible means nonfinite, nonpositive or above the interval variance ceiling.",
         source="validation/summary.json (original stress grid)",
         credit=CREDIT,
         path=OUTPUT / "cover.png",
+        footer_size=9.4,
     )
 
 
 def inference_figure() -> None:
     summary = json.loads((HERE / "inference_summary.json").read_text(encoding="utf-8"))
-    baseline = [row for row in summary["coverage"] if row["method"] == "scipy"]
-    proposed = [row for row in summary["coverage"] if row["method"] == "gaussian_window"]
+    cases = [row for row in summary["coverage"] if row["simulation_family"] == "narrow_window_stress"]
+    baseline = [row for row in cases if row["method"] == "scipy"]
+    proposed = [row for row in cases if row["method"] == "gaussian_window"]
     matched = list(zip(baseline, proposed, strict=True))
     if not all(
         (left["a"], left["nominal_width"]) == (right["a"], right["nominal_width"])
@@ -151,15 +154,19 @@ def inference_figure() -> None:
     fig, ax = new_figure(
         title=title,
         subtitle=(
-            f"Share of {package['replicates']} simulated fits per window with a nominal "
-            f"{nominal:.0%} interval covering the true location"
+            f"Share of {package['replicates']} simulated refits covering the true location "
+            f"at nominal {nominal:.0%}, by generated window"
         ),
         height_px=1120,
         title_chars=51,
         plot_bottom=0.235,
     )
 
-    labels = [f"[{row['a']:g}, {row['a'] + row['nominal_width']}]" for row in proposed]
+    labels = [
+        f"[{row['a']:g}, {row['generated_upper']}]\n"
+        f"Median |fitted lower| {row['median_abs_fitted_lower']:,.0f}"
+        for row in proposed
+    ]
     y = range(len(labels))
     ax.set_yticks(y, labels)
     ax.set_xlim(-3, 132)
@@ -173,21 +180,29 @@ def inference_figure() -> None:
             row["available_intervals"] / row["replicates"] * 100 for row in (left, right)
         )
         ax.hlines(index, min(estimates), max(available), color=COLORS["grid"], lw=1.3)
-        for value, finite, name, color in zip(
+        for row, value, finite, name, color in zip(
+            (left, right),
             estimates,
             available,
             ("SciPy", "Gaussian Window"),
             (COLORS["dek"], COLORS["main"]),
             strict=True,
         ):
+            ax.hlines(
+                index,
+                100 * row["coverage_over_all_mc95_lower"],
+                100 * row["coverage_over_all_mc95_upper"],
+                color=color,
+                lw=1.5,
+                zorder=2,
+            )
             ax.scatter(value, index, color=color, s=28, zorder=3, edgecolor="white", lw=0.4)
             ax.scatter(finite, index, facecolor="white", edgecolor=color, s=28, lw=1, zorder=3)
             shown = f"{value:.1f}%" if value else "0%"
-            offset = 8 if name == "SciPy" else -8
             ax.annotate(
                 f"{name} {shown}",
                 (value, index),
-                xytext=(4, offset),
+                xytext=(4, 8),
                 textcoords="offset points",
                 va="center",
                 color=color,
@@ -198,7 +213,7 @@ def inference_figure() -> None:
             ax.annotate(
                 f"{finite_label} finite",
                 (finite, index),
-                xytext=(4, -offset),
+                xytext=(4, -8),
                 textcoords="offset points",
                 va="center",
                 color=color,
@@ -211,7 +226,8 @@ def inference_figure() -> None:
     finish(
         fig,
         note=(
-            "Open rings mark finite intervals. Filled dots count coverage over all fits.\n"
+            "Brackets show the generating window. The median uses each refit's standardized lower bound.\n"
+            "Dots give all-fit coverage with 95% Monte Carlo intervals. Rings show positive finite outputs.\n"
             f"For {reference_weather['observations']} rounded temperatures, the fitted reference "
             f"was {reference_weather['location_hat_c']:.3f} °C. Largest gap {scientific(gap)} °C."
         ),

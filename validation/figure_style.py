@@ -69,7 +69,11 @@ for _d in _FONT_DIRS:
     for _f in _FONT_FILES:
         _p = os.path.join(_d, _f)
         if os.path.exists(_p):
-            font_manager.fontManager.addfont(_p)
+            try:
+                font_manager.fontManager.addfont(_p)
+            except (OSError, RuntimeError):
+                # An installed face can be unreadable. Keep the available fallback.
+                continue
 
 
 def _first_available(names):
@@ -158,7 +162,7 @@ def style_axes(ax, u=1.0, grid_axis="x"):
     ax.set_facecolor("white")
 
 
-def finish(fig, note, source, credit, path):
+def finish(fig, note, source, credit, path, *, footer_size=8.6):
     """Add the note/source block and the credit line, then save."""
     L = fig._layout
     u = L["u"]
@@ -177,7 +181,7 @@ def finish(fig, note, source, credit, path):
             L["left"],
             y,
             ("Note: " if index == 0 else "") + line,
-            fontsize=8.6 * u,
+            fontsize=footer_size * u,
             color=COLORS["muted"],
             family=SANS,
             va="top",
@@ -187,7 +191,7 @@ def finish(fig, note, source, credit, path):
         L["left"],
         y,
         "Source: " + source,
-        fontsize=8.6 * u,
+        fontsize=footer_size * u,
         color=COLORS["muted"],
         family=SANS,
         va="top",

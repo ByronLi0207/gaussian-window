@@ -6,8 +6,12 @@
   "repeats": 7,
   "timing": "warmed in-process wall-clock time, excluding setup, process startup and I/O",
   "scalar_case_id": "grid-8-0.1",
-  "batch_windows": 1024,
-  "batch_case_ids": [
+  "batch_window_counts": [
+    16,
+    128,
+    1024
+  ],
+  "largest_batch_case_ids": [
     "grid-8-0.1",
     "grid-0-0.1",
     "grid-0-0.01",
@@ -1033,18 +1037,25 @@
     "grid-20-1e-07",
     "grid-20-1e-08"
   ],
-  "batch_package_order": 13,
+  "package_orders": {
+    "scalar": 13,
+    "batch_16": 13,
+    "batch_128": 13,
+    "batch_1024": 13
+  },
+  "adaptive_epsabs_and_epsrel": 2e-14,
+  "vector_adaptive_error_norm": "max",
   "native": {
     "r": "R 4.5.2; truncnorm 1.0.9",
+    "apache": {
+      "distribution": "1.3",
+      "java": "21.0.9+10-LTS"
+    },
     "stable": {
       "stable_trunc_gaussian": "1.3.9",
       "torch": "2.15.0",
       "device": "cpu",
       "dtype": "float64"
-    },
-    "apache": {
-      "distribution": "1.3",
-      "java": "21.0.9+10-LTS"
     }
   }
 }

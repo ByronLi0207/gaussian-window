@@ -11,12 +11,13 @@ import warnings
 from dataclasses import dataclass
 
 import numpy as np
-from scipy.integrate import quad
+from scipy.integrate import quad, quad_vec
 from scipy.special import log_ndtr, ndtr
 from scipy.stats import truncnorm
 from setup_native import DEPS, HERE, JDK_HOME, local_env
 
 LOG_SQRT_2PI = math.log(2 * math.pi) / 2
+ADAPTIVE_TOL = 2e-14
 
 
 @dataclass(frozen=True)
@@ -43,14 +44,41 @@ def adaptive_moments(a, width):
         shift = left_shift + width * u
         return math.exp(-shift * (mode + 0.5 * shift))
 
-    normalizer = quad(density, 0, 1, epsabs=2e-14, epsrel=2e-14)[0]
-    mean_u = quad(lambda u: u * density(u), 0, 1, epsabs=2e-14, epsrel=2e-14)[0] / normalizer
+    normalizer = quad(density, 0, 1, epsabs=ADAPTIVE_TOL, epsrel=ADAPTIVE_TOL)[0]
+    mean_u = (
+        quad(lambda u: u * density(u), 0, 1, epsabs=ADAPTIVE_TOL, epsrel=ADAPTIVE_TOL)[0]
+        / normalizer
+    )
     variance_u = (
-        quad(lambda u: (u - mean_u) ** 2 * density(u), 0, 1, epsabs=2e-14, epsrel=2e-14)[0]
+        quad(
+            lambda u: (u - mean_u) ** 2 * density(u), 0, 1, epsabs=ADAPTIVE_TOL, epsrel=ADAPTIVE_TOL
+        )[0]
         / normalizer
     )
     log_mass = (-0.5 * mode) * mode - LOG_SQRT_2PI + math.log(width) + math.log(normalizer)
     return AdaptiveMoments(log_mass, mean_u, variance_u, (width * variance_u) * width)
+
+
+def adaptive_batch_moments(a, b):
+    """Integrate a vector of windows with a shared adaptive mesh."""
+    width = b - a
+    mode = np.maximum(a, np.minimum(b, 0))
+    left_shift = a - mode
+    options = {"epsabs": ADAPTIVE_TOL, "epsrel": ADAPTIVE_TOL, "norm": "max"}
+
+    def density(u):
+        shift = left_shift + width * u
+        return np.exp(-shift * (mode + 0.5 * shift))
+
+    def mass_and_first(u):
+        values = density(u)
+        return np.stack((values, u * values))
+
+    normalizer, first = quad_vec(mass_and_first, 0, 1, **options)[0]
+    mean_u = first / normalizer
+    variance_u = quad_vec(lambda u: (u - mean_u) ** 2 * density(u), 0, 1, **options)[0] / normalizer
+    log_mass = (-0.5 * mode) * mode - LOG_SQRT_2PI + np.log(width) + np.log(normalizer)
+    return log_mass, mean_u, variance_u, (width * variance_u) * width
 
 
 def scipy_log_mass(a, b):

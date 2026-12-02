@@ -1,20 +1,25 @@
-"""Measure warmed scalar and batch operations on the audited accuracy inputs."""
+"""Time scalar and batched moments and audit the outputs at each workload size."""
 
 import argparse
 import csv
 import json
-import math
 import platform
 import statistics
 import sys
 from time import perf_counter_ns
 
+import mpmath as mp
 import numpy as np
+from accuracy import REFERENCE_DPS, error_abs, error_relative, write_csv
 from baselines import (
+    ADAPTIVE_TOL,
+    adaptive_batch_moments,
     adaptive_moments,
     apache_available,
     apache_command,
+    apache_moments,
     r_available,
+    r_moments,
     run_external,
     scipy_log_mass,
     scipy_moments,
@@ -26,11 +31,12 @@ from setup_native import HERE
 from gaussian_window import window_moments
 
 SAMPLES = 7
-BATCH_SIZE = 1024
+BATCH_SIZES = (16, 128, 1024)
 METHOD_OUTPUTS = {
     "package": "log_mass,mean,local_mean,variance,local_variance,log_variance,bounds",
     "scipy": "log_mass,mean,variance",
     "quadpack": "log_mass,local_mean,variance,local_variance",
+    "quad_vec": "log_mass,local_mean,variance,local_variance",
     "r": "mean,variance",
     "stable": "log_mass,mean,variance",
     "stable_seq": "mean,variance",
@@ -43,19 +49,20 @@ def read_grid():
         grid = [row for row in csv.DictReader(stream) if row["grid"] == "yes"]
     assert len(grid) == 81
     scalar = next(row for row in grid if float(row["a"]) == 8 and float(row["b"]) == 8.1)
-    rows = [scalar] + [grid[index % len(grid)] for index in range(BATCH_SIZE - 1)]
-    return scalar, rows
+    batch = [scalar] + [grid[index % len(grid)] for index in range(BATCH_SIZES[-1] - 1)]
+    return scalar, batch
 
 
 def endpoint_arrays(rows):
     return (
-        np.array([float(row["a"]) for row in rows]),
-        np.array([float(row["b"]) for row in rows]),
+        np.array([float.fromhex(row["a_hex"]) for row in rows]),
+        np.array([float.fromhex(row["b_hex"]) for row in rows]),
     )
 
 
 def sample(function, iterations):
-    for _ in range(3):
+    outputs = function()
+    for _ in range(2):
         function()
     times = []
     for _ in range(SAMPLES):
@@ -63,82 +70,88 @@ def sample(function, iterations):
         for _ in range(iterations):
             function()
         times.append((perf_counter_ns() - start) / iterations)
-    return times
+    return times, outputs
 
 
-def method_quality(rows, method):
-    errors = {}
-    for field in ("log_mass_abs_error", "mean_u_abs_error", "variance_u_rel_error"):
-        key = f"{method}_{field}"
-        samples = [float(row[key]) for row in rows if row.get(key, "").strip()]
-        finite = [value for value in samples if math.isfinite(value)]
-        errors[f"finite_{field}_records"] = len(finite)
-        errors[f"max_{field}"] = max(finite, default=None)
-    return errors
+def measured_quality(rows, log_mass, mean_u, variance_u):
+    quality = {}
+    with mp.workdps(REFERENCE_DPS):
+        for field, values, key, measure_error in (
+            ("log_mass", log_mass, "log_mass_abs_error", error_abs),
+            ("mean_u", mean_u, "mean_u_abs_error", error_abs),
+            ("variance_u", variance_u, "variance_u_rel_error", error_relative),
+        ):
+            errors = []
+            if values is not None:
+                for row, value in zip(rows, np.ravel(values), strict=True):
+                    target = mp.mpf(row[f"reference_{field}_decimal"])
+                    error = measure_error(float(value), target)
+                    if error is not None:
+                        errors.append(error)
+            quality[f"finite_{key}_records"] = len(errors)
+            quality[f"max_{key}"] = max(errors, default=None)
+    return quality
 
 
-def package_batch_quality(rows, a, b):
-    result = window_moments(a, b)
-    output = {}
-    for field, key, relative in (
-        ("log_mass", "log_mass_abs_error", False),
-        ("mean_u", "mean_u_abs_error", False),
-        ("variance_u", "variance_u_rel_error", True),
-    ):
-        references = np.array([float(row[f"reference_{field}"]) for row in rows])
-        measured = np.asarray(getattr(result, field))
-        errors = measured / references - 1 if relative else measured - references
-        output[f"finite_{key}_records"] = int(np.count_nonzero(np.isfinite(errors)))
-        output[f"max_{key}"] = float(np.max(np.abs(errors)))
-    return output
+def endpoint_quality(rows, a, b, mean, variance, log_mass):
+    width = b - a
+    return measured_quality(rows, log_mass, (mean - a) / width, variance / width / width)
 
 
-def sequential_quality(row, outputs):
-    mean, variance, _ = outputs
-    lower, width = float(row["a"]), float(row["width"])
-    reference_mean = float(row["reference_mean_u"])
-    reference_variance = float(row["reference_variance_u"])
-    return {
-        "finite_log_mass_abs_error_records": 0,
-        "max_log_mass_abs_error": None,
-        "finite_mean_u_abs_error_records": 1,
-        "max_mean_u_abs_error": abs((float(mean) - lower) / width - reference_mean),
-        "finite_variance_u_rel_error_records": 1,
-        "max_variance_u_rel_error": abs(float(variance) / width / width / reference_variance - 1),
-    }
+def package_quality(rows, result):
+    return measured_quality(rows, result.log_mass, result.mean_u, result.variance_u)
 
 
-def external_samples(command, a, b):
-    rows, version = run_external(command, a, b)
-    assert len(rows) == SAMPLES
-    return (
-        [float(row["scalar_ns"]) for row in rows],
-        [float(row["batch_ns"]) for row in rows],
-        version,
+def quadpack_batch(a, b):
+    records = [adaptive_moments(x, y - x) for x, y in zip(a, b, strict=True)]
+    return tuple(
+        [getattr(record, field) for record in records]
+        for field in ("log_mass", "mean_u", "variance_u", "variance")
     )
 
 
-def timed_methods(a, b, native, strict):
-    sa, sb = float(a[0]), float(b[0])
-    widths = b - a
+def scipy_values(a, b):
+    mean, variance = scipy_moments(a, b)
+    return mean, variance, scipy_log_mass(a, b)
 
-    def scipy_values(x, y):
-        mean, variance = scipy_moments(x, y)
-        return scipy_log_mass(x, y), mean, variance
 
-    timed = {
-        "package": (
-            sample(lambda: window_moments(sa, sb), 350),
-            sample(lambda: window_moments(a, b), 45),
-        ),
-        "scipy": (sample(lambda: scipy_values(sa, sb), 120), sample(lambda: scipy_values(a, b), 2)),
-        "quadpack": (
-            sample(lambda: adaptive_moments(sa, sb - sa), 120),
-            sample(lambda: [adaptive_moments(x, w) for x, w in zip(a, widths, strict=True)], 2),
-        ),
-    }
-    native_info = {"r": None, "stable": None, "apache": None}
-    sequential = None
+def external_samples(command, a, b, scalar):
+    rows, version = run_external(command, a, b)
+    assert len(rows) == SAMPLES
+    field = "scalar_ns" if scalar else "batch_ns"
+    return [float(row[field]) for row in rows], version
+
+
+def timed_workload(rows, scalar, native, strict, stable_moments):
+    a, b = endpoint_arrays(rows)
+    x, y = (float(a[0]), float(b[0])) if scalar else (a, b)
+    width = y - x
+
+    def quadpack_values():
+        if scalar:
+            result = adaptive_moments(x, width)
+            return result.log_mass, result.mean_u, result.variance_u, result.variance
+        return quadpack_batch(a, b)
+
+    def time_endpoint_method(function, loops):
+        times, outputs = sample(function, loops)
+        return times, endpoint_quality(rows, a, b, *outputs)
+
+    times, result = sample(lambda: window_moments(x, y), 350 if scalar else 45)
+    timed = {"package": (times, package_quality(rows, result))}
+    timed["scipy"] = time_endpoint_method(lambda: scipy_values(x, y), 120 if scalar else 3)
+    times, outputs = sample(quadpack_values, 120 if scalar else 3)
+    timed["quadpack"] = times, measured_quality(rows, *outputs[:3])
+    if not scalar:
+        times, outputs = sample(lambda: adaptive_batch_moments(a, b), 15)
+        timed["quad_vec"] = times, measured_quality(rows, *outputs[:3])
+    native_info = {"r": None, "apache": None}
+    if stable_moments is not None:
+        timed["stable"] = time_endpoint_method(lambda: stable_moments(x, y), 75 if scalar else 20)
+        if scalar:
+            timed["stable_seq"] = time_endpoint_method(
+                lambda: stable_moments(x, y, scalar=True), 75
+            )
     if native and r_available():
         command = [
             "Rscript",
@@ -148,48 +161,45 @@ def timed_methods(a, b, native, strict):
             str(SAMPLES),
             "1300",
         ]
-        scalar, batch, native_info["r"] = external_samples(command, a, b)
-        timed["r"] = scalar, batch
-    if native and stable_available():
-        moments, native_info["stable"] = stable_implementation()
-        timed["stable"] = (sample(lambda: moments(sa, sb), 75), sample(lambda: moments(a, b), 20))
-        timed["stable_seq"] = (sample(lambda: moments(sa, sb, scalar=True), 75), None)
-        sequential = moments(sa, sb, scalar=True)
+        times, native_info["r"] = external_samples(command, a, b, scalar)
+        mean, variance, _version = r_moments(a, b)
+        timed["r"] = times, endpoint_quality(rows, a, b, mean, variance, None)
     if native and apache_available():
-        scalar, batch, version = external_samples(
-            [*apache_command(), "--benchmark", str(SAMPLES)], a, b
+        times, version = external_samples(
+            [*apache_command(), "--benchmark", str(SAMPLES)], a, b, scalar
         )
-        timed["apache"] = scalar, batch
+        mean, variance, log_mass, _status, _version = apache_moments(a, b)
+        timed["apache"] = times, endpoint_quality(rows, a, b, mean, variance, log_mass)
         native_info["apache"] = {"distribution": "1.3", "java": version}
-    if strict and any(value is None for value in native_info.values()):
+    if strict and (stable_moments is None or any(value is None for value in native_info.values())):
         raise RuntimeError("Run setup_native.py before the full comparison")
-    return timed, native_info, sequential
+    return timed, native_info, int(result.order)
 
 
-def make_benchmark_rows(times, scalar, batch, endpoint_a, endpoint_b, sequential):
-    summary, repetitions = [], []
-    for method, workloads in times.items():
-        for measured, label, inputs in zip(workloads, ("scalar", "batch"), ([scalar], batch)):
-            if measured is None:
-                continue
-            if method == "package" and label == "batch":
-                quality = package_batch_quality(inputs, endpoint_a, endpoint_b)
-            elif method == "stable_seq":
-                quality = sequential_quality(scalar, sequential)
-            else:
-                quality = method_quality(inputs, method)
-            count = len(inputs)
-            for index, time_ns in enumerate(measured):
-                repetitions.append(
-                    {
-                        "method": method,
-                        "workload": label,
-                        "repeat": index + 1,
-                        "windows": count,
-                        "elapsed_ns_per_call": time_ns,
-                    }
-                )
-            summary.append(
+def benchmark(native, strict):
+    scalar, batch = read_grid()
+    stable = stable_version = None
+    if native and stable_available():
+        stable, stable_version = stable_implementation()
+    results, repetitions = [], []
+    orders = {}
+    for label, rows in [("scalar", [scalar]), *((f"batch_{n}", batch[:n]) for n in BATCH_SIZES)]:
+        count = len(rows)
+        timed, native_info, orders[label] = timed_workload(
+            rows, label == "scalar", native, strict, stable
+        )
+        for method, (measured, quality) in timed.items():
+            repetitions.extend(
+                {
+                    "method": method,
+                    "workload": label,
+                    "repeat": index,
+                    "windows": count,
+                    "elapsed_ns_per_call": time_ns,
+                }
+                for index, time_ns in enumerate(measured, start=1)
+            )
+            results.append(
                 {
                     "method": method,
                     "workload": label,
@@ -203,32 +213,6 @@ def make_benchmark_rows(times, scalar, batch, endpoint_a, endpoint_b, sequential
                     **quality,
                 }
             )
-    return summary, repetitions
-
-
-def write_csv(name, rows):
-    with (HERE / name).open("w", newline="", encoding="utf-8") as stream:
-        writer = csv.DictWriter(stream, fieldnames=rows[0], lineterminator="\n")
-        writer.writeheader()
-        writer.writerows(rows)
-
-
-def main():
-    parser = argparse.ArgumentParser(description=__doc__)
-    options = parser.add_mutually_exclusive_group()
-    options.add_argument(
-        "--native", action="store_true", help="require all installed native comparisons"
-    )
-    options.add_argument(
-        "--core-only", action="store_true", help="skip optional native comparisons"
-    )
-    args = parser.parse_args()
-    scalar, batch = read_grid()
-    a, b = endpoint_arrays(batch)
-    times, native, sequential = timed_methods(a, b, not args.core_only, args.native)
-    rows, repetitions = make_benchmark_rows(times, scalar, batch, a, b, sequential)
-    write_csv("benchmark.csv", rows)
-    write_csv("benchmark_repetitions.csv", repetitions)
     metadata = {
         "platform": platform.system(),
         "machine": platform.machine(),
@@ -237,17 +221,31 @@ def main():
         "repeats": SAMPLES,
         "timing": "warmed in-process wall-clock time, excluding setup, process startup and I/O",
         "scalar_case_id": scalar["case_id"],
-        "batch_windows": BATCH_SIZE,
-        "batch_case_ids": [row["case_id"] for row in batch],
-        "batch_package_order": int(window_moments(a, b).order),
-        "native": native,
+        "batch_window_counts": list(BATCH_SIZES),
+        "largest_batch_case_ids": [row["case_id"] for row in batch],
+        "package_orders": orders,
+        "adaptive_epsabs_and_epsrel": ADAPTIVE_TOL,
+        "vector_adaptive_error_norm": "max",
+        "native": {**native_info, "stable": stable_version},
     }
+    return results, repetitions, metadata
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__)
+    options = parser.add_mutually_exclusive_group()
+    options.add_argument("--native", action="store_true", help="require native comparisons")
+    options.add_argument("--core-only", action="store_true", help="skip native comparisons")
+    args = parser.parse_args()
+    rows, repetitions, metadata = benchmark(not args.core_only, args.native)
+    write_csv("benchmark.csv", rows)
+    write_csv("benchmark_repetitions.csv", repetitions)
     (HERE / "benchmark_metadata.json").write_text(
         json.dumps(metadata, indent=2) + "\n", encoding="utf-8"
     )
     for row in rows:
         print(
-            f"{row['method']:>11}  {row['workload']:>6}   "
+            f"{row['method']:>11}  {row['workload']:>10}   "
             f"{row['median_ns_per_window'] / 1000:9.3f} µs/window"
         )
 

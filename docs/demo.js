@@ -17,10 +17,37 @@
     invalid: "M -4 -4 L 4 4 M -4 4 L 4 -4",
     unavailable: "M -4 0 L 4 0",
   };
+  const bits = new DataView(new ArrayBuffer(8));
+
+  function decimalFraction(text) {
+    const [coefficient, exponent = "0"] = text.split("e");
+    const [integer, fractional = ""] = coefficient.split(".");
+    const numerator = BigInt(integer + fractional);
+    const power = Number(exponent) - fractional.length;
+    const scale = 10n ** BigInt(Math.abs(power));
+    return power >= 0 ? [numerator * scale, 1n] : [numerator, scale];
+  }
+
+  function binaryFraction(value) {
+    if (value === 0) return [0n, 1n];
+    bits.setFloat64(0, value);
+    const word = bits.getBigUint64(0);
+    const exponent = Number((word >> 52n) & 0x7ffn);
+    const fraction = word & 0xfffffffffffffn;
+    const mantissa = exponent === 0 ? fraction : (1n << 52n) | fraction;
+    const numerator = value < 0 ? -mantissa : mantissa;
+    const power = exponent === 0 ? -1074 : exponent - 1075;
+    const scale = 1n << BigInt(Math.abs(power));
+    return power >= 0 ? [numerator * scale, 1n] : [numerator, scale];
+  }
+
+  const absolute = number => number < 0n ? -number : number;
 
   const keyOf = (a, nominalWidth) => `${a}:${nominalWidth}`;
   const grid = new Map(data.rows.map(row => {
     row.window = kernel.windowMoments(row.a, row.b);
+    row.referenceFractions = Object.fromEntries(Object.entries(row.referenceDecimal)
+      .map(([name, text]) => [name, decimalFraction(text)]));
     return [keyOf(row.a, row.nominalWidth), row];
   }));
   const anchors = [...new Set(data.rows.map(row => row.a))].sort((a, b) => a - b);
@@ -30,7 +57,8 @@
   const widthInput = byId("window-width");
   const estimateInput = byId("estimate");
   const methodInput = byId("implementation");
-  methodInput.querySelector('[value="r"]').hidden = !data.rows.some(row => row.r.variance !== null);
+  const hasR = data.rows.some(row => row.r.variance !== null);
+  methodInput.querySelector('[value="r"]').hidden = !hasR;
   const axis = { left: 60, right: 898, top: 31, bottom: 268 };
   const dx = (axis.right - axis.left) / widths.length;
   const dy = (axis.bottom - axis.top) / anchors.length;
@@ -56,8 +84,14 @@
   }
 
   function displayedError(value, row) {
-    const ref = row.reference[metric];
-    return metric === "variance" ? Math.abs(value / ref - 1) : Math.abs(value - ref);
+    // Subtract the exact binary64 result from the unrounded decimal
+    // reference before converting the small difference back to binary64.
+    const [reference, referenceScale] = row.referenceFractions[metric];
+    const [estimate, estimateScale] = binaryFraction(value);
+    const difference = absolute(estimate * referenceScale - reference * estimateScale);
+    const scale = estimateScale * (metric === "variance" ? absolute(reference) : referenceScale);
+    // The stress grid's error numerator and scale both fit in Number range.
+    return Number(difference) / Number(scale);
   }
 
   function varianceImpossible(value, ceiling) {
@@ -107,8 +141,9 @@
     byId("detail-heading").textContent = metrics[metric].label;
     const measurements = [
       ...(metric === "variance" ? [["Variance ceiling", selected.varianceCeiling]] : []),
-      ["High-precision reference", selected.reference[metric]],
-      ...Object.entries(implementations).map(([id, caption]) => [caption, selected[id][metric]]),
+      ["High-precision reference (rounded)", selected.reference[metric]],
+      ...Object.entries(implementations).filter(([id]) => id !== "r" || hasR)
+        .map(([id, caption]) => [caption, selected[id][metric]]),
     ];
     byId("case-values").innerHTML = measurements.map(([caption, number]) =>
       `<tr><td>${caption}</td><td>${formatValue(number, metric === "variance" ? 3 : 7)}</td></tr>`
@@ -131,10 +166,17 @@
 
   function renderGrid() {
     const legend = legendDescriptions();
+    let close = 0;
+    let unavailableCount = 0;
+    let aboveCeiling = 0;
     for (const [key, { button, marker, title }] of tiles) {
       const row = grid.get(key);
       const state = cellBand(row);
       const active = row === selected;
+      if (state === "close") close += 1;
+      if (state === "unavailable") unavailableCount += 1;
+      if (metric === "variance" && Number.isFinite(row[method].variance)
+          && row[method].variance > row.varianceCeiling) aboveCeiling += 1;
       button.dataset.band = state;
       marker.setAttribute("d", shapes[state]);
       button.setAttribute("aria-pressed", String(active));
@@ -143,16 +185,32 @@
       button.setAttribute("aria-label", description);
       title.textContent = description;
     }
+    const name = implementations[method];
+    const label = metrics[metric].label.toLowerCase();
+    const total = tiles.size;
+    let finding;
+    if (aboveCeiling > 0) {
+      finding = `${name} returned ${aboveCeiling} ${aboveCeiling === 1 ? "variance" : "variances"} above the ceiling.`;
+    } else if (unavailableCount === total) {
+      finding = `${name} gave no finite ${label} estimates in ${total} windows.`;
+    } else {
+      const target = metric === "variance" ? "1%" : "10⁻⁸";
+      finding = `${name} estimated ${label} within ${target} of the reference in ${close} of ${total} windows.`;
+    }
+    byId("figure-title").textContent = finding;
     widthInput.min = String(widths.findIndex(width => grid.has(keyOf(selected.a, width))));
     widthInput.value = String(widths.indexOf(selected.nominalWidth));
     const width = widthLabel(selected.nominalWidth);
     widthInput.setAttribute("aria-valuetext", width);
     byId("width-value").textContent = width;
+    byId("width-context").innerHTML = `Nominal width at <var>a</var> = ${selected.a}`;
     byId("plot-selection").textContent = `Selected window [${selected.a}, ${selected.b}]`;
-    const invalid = metric === "variance" ? " A cross marks a variance outside the possible range." : "";
+    const invalid = metric === "variance"
+      ? " Crosses mark nonfinite or nonpositive variances and values above the squared width divided by four."
+      : "";
     const unavailable = data.rows.some(row => row[method][metric] === null) ? " A dash marks an unavailable estimate." : "";
     const { thresholdLabel } = metrics[metric];
-    byId("legend").textContent = `Dots mark errors below ${thresholdLabel} and diamonds mark larger errors.${invalid}${unavailable} Blank positions are outside the supported domain.`;
+    byId("legend").textContent = `Dots mark errors below ${thresholdLabel} and diamonds mark errors at or above it.${invalid}${unavailable} Blank positions are outside the supported domain.`;
     renderDetails();
   }
 
@@ -188,8 +246,24 @@
   const impossibleCount = data.rows.filter(row => varianceImpossible(row.scipy.variance, row.varianceCeiling)).length;
   const findingCount = `${impossibleCount} of ${data.rows.length}`;
   byId("headline-count").textContent = findingCount;
-  byId("figure-title").textContent = `SciPy returned impossible variances in ${findingCount} windows.`;
   byId("grid-description").textContent = `Figure 1. Errors across narrow standard-normal intervals against a ${data.referencePrecision}-digit reference.`;
+  byId("validation-caption").textContent = `Table 1. Maximum error against the ${data.referencePrecision}-digit reference across the ${data.rows.length} synthetic stress windows.`;
+  const tableMethods = [
+    ["package", "Gaussian Window"], ["quadpack", "Adaptive quadrature"],
+    ["scipy", "SciPy"], ["r", "R truncnorm"],
+  ];
+  const summaries = ["log_mass_abs_error", "mean_u_abs_error", "variance_u_rel_error"];
+  for (const [key, label] of tableMethods) {
+    const measured = data.validationMetrics[key];
+    if (!measured || (key === "r" && !hasR)) continue;
+    const errors = summaries.map(quantity => measured[quantity]?.max);
+    if (!errors.some(Number.isFinite)) continue;
+    const row = document.createElement("tr");
+    row.innerHTML = `<th scope="row">${label}</th>${errors.map(error =>
+      `<td>${Number.isFinite(error) ? formatValue(error, 2) : "—"}</td>`
+    ).join("")}`;
+    byId("validation-results").append(row);
+  }
 
   chartElement("text", { x: 2, y: 19, class: "axis-label" }, "Lower endpoint");
   chartElement("text", { id: "plot-selection", x: axis.right, y: 19, class: "figure-annotation", "text-anchor": "end" });
@@ -285,7 +359,8 @@
     const csv = [header.join(",")];
     for (const row of data.rows) {
       const values = [row.a, row.b, row.nominalWidth, row.width, row.varianceCeiling];
-      values.push(...series.flatMap(impl => quantities.map(name => row[impl][name])));
+      values.push(...series.flatMap(impl => quantities.map(name =>
+        impl === "reference" ? row.referenceDecimal[name] : row[impl][name])));
       csv.push(values.join(","));
     }
     const url = URL.createObjectURL(new Blob([csv.join("\n") + "\n"], { type: "text/csv;charset=utf-8" }));

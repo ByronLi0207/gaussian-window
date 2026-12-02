@@ -24,6 +24,7 @@ all: deps
 	$(PY) validation/demo_parity.py --write-assets
 	$(MAKE) figures
 	$(RUN) pytest -q
+	node --test tests/test_browser_kernel.mjs
 
 figures: deps
 	$(PY) validation/make_figures.py
@@ -39,6 +40,7 @@ deps:
 
 checks: deps
 	$(RUN) pytest -q
+	node --test tests/test_browser_kernel.mjs
 	$(RUN) ruff check src tests validation
 	$(RUN) ruff format --check src tests
 	$(RUN) mypy

@@ -93,11 +93,15 @@ def grid_asset(rows: list[dict[str, str]]) -> str:
             cell[source] = {
                 field: csv_number(row.get(f"{source}_{field}", "")) for field in METRICS
             }
+        cell["referenceDecimal"] = {
+            field: row[f"reference_{field}_decimal"] for field in METRICS
+        }
         grid.append(cell)
     if len(grid) != 81 or not any(case["a"] == 40.0 and case["nominalWidth"] == 1e-6 for case in grid):
         raise RuntimeError("The expected stress grid and showcase case must be present.")
     return js_asset("GaussianWindowGrid", {
         "referencePrecision": reference["reference_decimal_digits"],
+        "validationMetrics": reference["metrics_original_grid"],
         "rows": grid,
     })
 

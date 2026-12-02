@@ -23,6 +23,20 @@ $$
 
 The minimum identity follows by expanding the squared deviation around the mean. In the discrete quadrature distribution, the analogous minimum is attained at the positively weighted mean of the nodes. The implementation evaluates the centered squares directly. The normalization uses a density between $e^{-M}$ and one. On a one-sided window, writing $d\in[0,1]$ for the fractional distance from $m$ gives $D=d(h|m|+d h^2/2)$. This computes the tilt without subtracting nearly equal squared coordinates. Log mass and log variance are assembled without first calculating the original-scale probability or variance.
 
+### Mean on windows that cross zero
+
+The algebraic transformation $a+hE(U)$ can discard the conditional mean when the window is nearly symmetric. Let $s$ be the midpoint and consider any pair of Gauss–Legendre nodes at $s-d$ and $s+d$ on the original scale. The density ratio of the upper node to the lower node is $\exp(-2sd)$. The conditional mean within that pair is therefore
+
+$$
+\frac{(s-d)e^{sd}+(s+d)e^{-sd}}{e^{sd}+e^{-sd}}
+ = s-d\tanh(sd)
+ = s\left(1-d^2\frac{\tanh(sd)}{sd}\right).
+$$
+
+The ratio in parentheses uses the continuous extension $\tanh(t)/t=1$ at $t=0$. Accumulating the pair coefficients with their normalizer weights and applying the common midpoint at the end retains even small midpoint asymmetries. The endpoint interface forms $2s$ from $a+b$. The explicit-width interface forms it from $2a+h$. For the window starting at $-1$ and ending at the next binary64 value above $1$, the high-precision and package means both round to $7.87\times10^{-17}$ at three significant digits. [Matched-input mean diagnostics](../validation/accuracy.csv)
+
+The weighted coefficient is bounded away from zero on the supported crossing domain. There $|s|\le\sqrt{2}/2$ and $h\le 2\sqrt{2}$. The pair mass is proportional to $e^{-d^2/2}\cosh(sd)$, which decreases in $|d|$ since its log derivative for $d>0$ is $-d+s\tanh(sd)\le -(1-s^2)d$. This reweighting can only reduce the base quadrature average of $d^2$, which is $h^2/12$ by polynomial exactness. Together with $0<\tanh(sd)/(sd)\le 1$, the averaged coefficient is at least $1-h^2/12\ge 1/3$ in exact arithmetic.
+
 ## Variance error bound in exact arithmetic
 
 Let $Q(p)$ be the $n$-node Gauss–Legendre approximation to $I(p)$ on $[0,1]$, with $n\ge2$. The rule has positive weights and integrates polynomials through degree $2n-1$ exactly. Taylor-expand $e^{-D}$ as a function of $D$ about $M/2$ through degree $n-2$. The uniform remainder is bounded by $\epsilon=(M/2)^{n-1}/(n-1)!$ because $|\exp(-D)|\le1$ on this range, including at every derivative order. Since $D$ is quadratic in $u$, multiplying the Taylor approximation by a polynomial of degree at most two leaves the degree at most $2n-2$.

@@ -64,12 +64,24 @@ def _rule(order: int) -> tuple[_FloatArray, _FloatArray]:
 
 
 def _array(value: npt.ArrayLike, name: str) -> _FloatArray:
-    if np.iscomplexobj(value):
+    message = f"{name} must be convertible to a real binary64 array"
+    try:
+        array = np.asarray(value)
+    except (TypeError, ValueError, OverflowError) as exc:
+        raise ValueError(message) from exc
+    if np.iscomplexobj(array) or (
+        array.dtype.kind == "O"
+        and any(
+            isinstance(item, (complex, np.complexfloating))
+            or (isinstance(item, np.ndarray) and np.iscomplexobj(item))
+            for item in array.flat
+        )
+    ):
         raise ValueError(f"{name} must be real")
     try:
-        return np.asarray(value, dtype=np.float64)
+        return np.asarray(array, dtype=np.float64)
     except (TypeError, ValueError, OverflowError) as exc:
-        raise ValueError(f"{name} must be convertible to a real binary64 array") from exc
+        raise ValueError(message) from exc
 
 
 def _value(array: _FloatArray) -> _Value:
@@ -138,6 +150,23 @@ def _select_order(drop: _FloatArray, log_drop: _FloatArray, rtol: float, order: 
     raise ValueError(f"rtol cannot be reached with at most {_MAX_ORDER} nodes")
 
 
+def _crossing_mean(
+    twice_midpoint: _FloatArray,
+    width: _FloatArray,
+    nodes: _FloatArray,
+    weight: _FloatArray,
+    normalizer: _FloatArray,
+) -> _FloatArray:
+    # A symmetric quadrature pair at m ± d has weighted mean
+    # m - d*tanh(m*d). Factor m before summing the pairs to retain the
+    # asymmetric part even if the normalized mean rounds to one half.
+    distance = width[..., None] * (nodes - 0.5)
+    tilt = (0.5 * twice_midpoint[..., None]) * distance
+    tanhc = np.divide(np.tanh(tilt), tilt, out=np.ones_like(tilt), where=tilt != 0)
+    coefficient = np.sum(weight * (1.0 - distance**2 * tanhc), axis=-1) / normalizer
+    return twice_midpoint * (0.5 * coefficient)
+
+
 def _evaluate(
     a: _FloatArray, second: _FloatArray, *, from_width: bool, rtol: float, order: int | None
 ) -> WindowMoments:
@@ -186,6 +215,14 @@ def _evaluate(
     mean_u = np.sum(weight * nodes, axis=-1) / normalizer
     symmetric = (width == -2.0 * a) if from_width else (a == -b)
     mean_u = np.where(symmetric, 0.5, mean_u)
+    mean = np.asarray(a + width * mean_u)
+    crossing = crosses_mode & ~symmetric
+    if np.any(crossing):
+        lower, length = a[crossing], width[crossing]
+        twice_midpoint = length + 2.0 * lower if from_width else lower + b[crossing]
+        mean[crossing] = _crossing_mean(
+            twice_midpoint, length, nodes, weight[crossing], normalizer[crossing]
+        )
     centered = nodes - mean_u[..., None]
     variance_u = np.sum(weight * centered**2, axis=-1) / normalizer
 
@@ -200,7 +237,7 @@ def _evaluate(
         mode = np.where(left_tail, a, mode)
         log_mass_offset += np.where(left_tail, drop, 0.0)
     return WindowMoments(
-        mean=_value(np.where(symmetric, 0.0, a + width * mean_u)),
+        mean=_value(np.where(symmetric, 0.0, mean)),
         mean_u=_value(mean_u),
         variance=_value(width * (width * variance_u)),
         variance_u=_value(variance_u),
@@ -236,7 +273,8 @@ def window_moments(
     range, it is ``-inf``. If variance underflows, use ``log_variance`` or
     ``variance_u``. The ordinary conditional mean can round to an endpoint
     when no interior number can represent it. ``mean_u`` retains its position
-    inside the window.
+    inside the window. In a nearly symmetric window crossing zero, ``mean``
+    can retain the small asymmetry even when ``mean_u`` rounds to one half.
     """
     lower, upper = np.broadcast_arrays(_array(a, "a"), _array(b, "b"))
     with np.errstate(over="ignore", under="ignore", divide="ignore", invalid="ignore"):

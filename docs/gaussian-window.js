@@ -85,6 +85,18 @@
     return total;
   }
 
+  function crossingMean(twiceMidpoint, width, nodes, weight, normalizer) {
+    // At m ± d the weighted pair mean is m - d*tanh(m*d). Exposing m
+    // retains small asymmetries that would vanish in a + width*meanU.
+    const terms = nodes.map((u, i) => {
+      const distance = width * (u - 0.5);
+      const tilt = (0.5 * twiceMidpoint) * distance;
+      const tanhc = tilt === 0 ? 1 : Math.tanh(tilt) / tilt;
+      return weight[i] * (1 - distance * distance * tanhc);
+    });
+    return twiceMidpoint * (0.5 * (sum(terms) / normalizer));
+  }
+
   function evaluate(a, second, fromWidth, { rtol = 1e-12, order = null } = {}) {
     const finite = Number.isFinite(a) && Number.isFinite(second);
     if (fromWidth && !(finite && second > 0)) {
@@ -128,6 +140,11 @@
     const normalizer = sum(weight);
     const symmetric = fromWidth ? width === -2 * a : a === -b;
     const meanU = symmetric ? 0.5 : sum(nodes.map((u, i) => weight[i] * u)) / normalizer;
+    let mean = symmetric ? 0 : a + width * meanU;
+    if (crossesMode && !symmetric) {
+      const twiceMidpoint = fromWidth ? width + 2 * a : a + b;
+      mean = crossingMean(twiceMidpoint, width, nodes, weight, normalizer);
+    }
     const varianceU = sum(nodes.map((u, i) => {
       const centered = u - meanU;
       return weight[i] * (centered * centered);
@@ -141,7 +158,7 @@
     const logMassOffset = logWidth + Math.log(normalizer) - logSqrt2Pi + (anchoredLeft ? drop : 0);
     return {
       width,
-      mean: symmetric ? 0 : a + width * meanU,
+      mean,
       mean_u: meanU,
       variance: width * (width * varianceU),
       variance_u: varianceU,

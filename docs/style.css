@@ -3,6 +3,8 @@ html { scroll-padding-top: 12px; }
 .topbar div { flex-wrap: wrap; align-items: baseline; row-gap: 5px; }
 .figure-title { font-size: 20px; line-height: 1.35; margin: 0 0 10px; padding: 0; border: 0; }
 .controls { column-gap: 15px; }
+.comparison-controls { display: flex; flex-wrap: wrap; gap: 4px 9px; align-items: center; }
+.comparison-controls label { gap: 5px; }
 .controls label { white-space: nowrap; }
 .controls input[type="range"] { width: clamp(78px, 14vw, 158px); }
 .controls output { min-width: 2.5em; }

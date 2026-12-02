@@ -1,8 +1,8 @@
 {
   "node": "v24.16.0",
   "numpy": "2.5.5",
-  "submitted_cases": 226,
-  "successful_cases": 216,
+  "submitted_cases": 230,
+  "successful_cases": 220,
   "rejected_cases": 10,
   "original_grid_cases": 81,
   "checked_fields_for_accepted_cases": [
@@ -22,7 +22,7 @@
   "max_absolute_difference": {
     "mean": 2.220446049250313e-16,
     "mean_u": 1.6653345369377348e-16,
-    "variance": 2.7755575615628914e-17,
+    "variance": 5.551115123125783e-17,
     "variance_u": 2.7755575615628914e-17,
     "log_variance": 3.552713678800501e-15,
     "log_mass": 7.105427357601002e-15,
@@ -38,7 +38,7 @@
     "mean_u": 3.959006049914026e-16,
     "variance": 4.543839064209302e-16,
     "variance_u": 3.607332833111652e-16,
-    "log_variance": 2.667171334645712e-16,
+    "log_variance": 3.59877154811837e-16,
     "log_mass": 6.302478255423392e-16,
     "order": 0.0,
     "log_density_drop": 0.0,

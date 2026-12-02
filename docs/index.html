@@ -23,23 +23,25 @@
     <p>Rescaling the interval to unit width keeps the calculation on a usable numerical scale. The figure compares errors at the same binary64 inputs across methods. Change the estimate or implementation, then use the slider or select a plotted mark to inspect a window. Use the <a href="#calculator">calculator</a> for an interval outside the grid.</p>
 
     <figure class="wide" id="stress-test" aria-labelledby="figure-title">
-      <h2 class="figure-title" id="figure-title">SciPy returned impossible variances in 60 of 81 windows.</h2>
+      <h2 class="figure-title" id="figure-title">SciPy returned 35 variances above the ceiling.</h2>
       <div class="controls">
-        <label for="estimate">Estimate
-          <select id="estimate">
-            <option value="variance">Conditional variance</option>
-            <option value="log_mass">Log interval mass</option>
-            <option value="mean_u">Normalized mean</option>
-          </select>
-        </label>
-        <label for="implementation">Implementation
-          <select id="implementation">
-            <option value="scipy">SciPy</option>
-            <option value="r">R truncnorm</option>
-            <option value="window">Gaussian Window</option>
-          </select>
-        </label>
-        <label for="window-width">Nominal width
+        <div class="comparison-controls">
+          <label for="estimate">Compare
+            <select id="estimate" aria-label="Quantity to compare">
+              <option value="variance">Conditional variance</option>
+              <option value="log_mass">Log interval mass</option>
+              <option value="mean_u">Normalized mean</option>
+            </select>
+          </label>
+          <label for="implementation">from
+            <select id="implementation" aria-label="Method to compare with the reference">
+              <option value="scipy">SciPy</option>
+              <option value="r">R truncnorm</option>
+              <option value="window">Gaussian Window</option>
+            </select>
+          </label>
+        </div>
+        <label for="window-width"><span id="width-context">Nominal width at <var>a</var> = 40</span>
           <input id="window-width" type="range" min="0" max="10" step="1" value="5">
           <output id="width-value" for="window-width">10⁻⁶</output>
         </label>
@@ -52,7 +54,7 @@
       <figcaption id="chart-caption">
         <span id="grid-description">Figure 1. Errors across narrow standard-normal intervals against a 110-digit reference.</span>
         <span id="legend"></span>
-        The horizontal axis uses nominal widths. Each estimate uses the represented endpoints.
+        The horizontal axis uses nominal widths. Estimates use the represented endpoints and errors are calculated before rounding the reference for display.
         <span class="figure-source">Source: <code>validation/accuracy.csv</code>.</span>
         <span class="figure-credit">ByronLi0207/gaussian-window</span>
       </figcaption>
@@ -77,6 +79,7 @@
         <div><var>V</var> = <var>h</var><sup>2</sup> min<sub><var>c</var> ∈ [0, 1]</sub> <var>I</var>((<var>u</var> − <var>c</var>)<sup>2</sup>)/<var>I</var>(1)</div>
       </div>
       <p>Here <var>μ</var> and <var>V</var> refer to the conditional moments. The variance minimum occurs at the conditional mean in the corresponding scale. With distance fraction <var>t</var> from the mode in a one-sided interval, the code evaluates <var>D</var> as <var>t</var>(<var>h</var>|<var>m</var>| + <var>th</var><sup>2</sup>/2) to avoid differencing nearby squared positions.</p>
+      <p>On a nearly symmetric window crossing zero, adding <var>a</var> to <var>hμ</var><sub><var>u</var></sub> can lose the mean. For a node pair at midpoint <var>s</var> plus or minus <var>d</var>, the pair mean is <var>s</var> − <var>d</var> tanh(<var>sd</var>). Evaluating this as <var>s</var>[1 − <var>d</var><sup>2</sup> tanh(<var>sd</var>)/(<var>sd</var>)] preserves the common midpoint before averaging pairs. At <var>sd</var> = 0, the ratio is defined by its limit of one.</p>
       <p>Use an <var>n</var>-node Gauss–Legendre rule <var>Q</var> for the integrals. Its positive weights integrate polynomials through degree 2<var>n</var> − 1 exactly. Expanding exp(−<var>D</var>) around <var>M</var>/2 through degree <var>n</var> − 2 gives a uniform remainder <var>ε</var> = (<var>M</var>/2)<sup><var>n</var>−1</sup>/(<var>n</var>−1)!. Multiplication by a nonnegative polynomial <var>p</var> of degree at most two leaves the Taylor polynomial within the degree of exactness. Thus</p>
       <div class="equations">
         <div>|<var>I</var>(<var>p</var>) − <var>Q</var>(<var>p</var>)| ≤ 2<var>ε</var> ∫<sub>0</sub><sup>1</sup> <var>p</var>(<var>u</var>) d<var>u</var></div>
@@ -92,17 +95,12 @@
       <h2 id="validation">Validation</h2>
       <div class="table-scroll">
         <table>
-          <caption>Table 1. Maximum error against the 110-digit reference across the 81 synthetic stress windows.</caption>
+          <caption id="validation-caption">Table 1. Maximum error against the high-precision reference across the synthetic stress windows.</caption>
           <thead><tr><th scope="col">Method</th><th scope="col">Log mass<br>absolute error</th><th scope="col">Normalized mean<br>absolute error</th><th scope="col">Normalized variance<br>relative error</th></tr></thead>
-          <tbody>
-            <tr><td>Gaussian Window</td><td>2.56 × 10<sup>−11</sup></td><td>1.39 × 10<sup>−16</sup></td><td>2.05 × 10<sup>−15</sup></td></tr>
-            <tr><td>Adaptive quadrature</td><td>5.51 × 10<sup>−11</sup></td><td>1.87 × 10<sup>−16</sup></td><td>4.18 × 10<sup>−16</sup></td></tr>
-            <tr><td>SciPy</td><td>5.10 × 10<sup>−3</sup></td><td>5.85 × 10<sup>11</sup></td><td>7.05 × 10<sup>26</sup></td></tr>
-            <tr><td>R truncnorm</td><td>—</td><td>7.96 × 10<sup>6</sup></td><td>9.44 × 10<sup>23</sup></td></tr>
-          </tbody>
+          <tbody id="validation-results"></tbody>
         </table>
       </div>
-      <p>The JavaScript and Python comparison passed all 226 input cases, comprising 216 valid inputs and 10 rejected inputs. It included the plotted grid, adjacent binary64 endpoints, and explicit widths. Across valid inputs, the largest absolute discrepancy in normalized mean was 1.67 × 10<sup>−16</sup>. The largest relative difference in variance was 4.54 × 10<sup>−16</sup>.</p>
+      <p>The browser and Python parity check covers the plotted grid, adjacent binary64 endpoints, explicit widths, and rejected inputs. The table reports errors measured in the validation run. The readout above measures the current browser result against the exported high-precision reference.</p>
       <p>Sources: <code>validation/summary.json</code>, <code>validation/accuracy.csv</code>, and <code>validation/demo_parity.csv</code>. <button type="button" class="text-button" id="download-grid">Download plotted values (CSV)</button>.</p>
     </section>
 

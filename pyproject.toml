@@ -49,6 +49,7 @@ include = [
 
 [tool.pytest.ini_options]
 testpaths = ["tests"]
+pythonpath = ["validation"]
 addopts = "-ra --strict-config --strict-markers"
 
 [tool.ruff]

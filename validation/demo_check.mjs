@@ -109,6 +109,7 @@ async function browserSmoke(executable) {
       cells: document.querySelectorAll(".tile").length,
       selected: document.querySelector(".tile[aria-pressed=true]").dataset.case,
       headline: document.querySelector("#headline-count").textContent,
+      figureTitle: document.querySelector("#figure-title").textContent,
       detail: document.querySelector("#case-values").textContent,
       badLinks: [...document.querySelectorAll("a[href^='#']")].filter(a => !a.hash || !document.querySelector(a.hash)).length,
       horizontalOverflow: document.documentElement.scrollWidth > innerWidth,
@@ -118,6 +119,7 @@ async function browserSmoke(executable) {
     assert.equal(initial.cells, 81);
     assert.equal(initial.selected, "40:0.000001");
     assert.equal(initial.headline, "60 of 81");
+    assert.equal(initial.figureTitle, "SciPy returned 35 variances above the ceiling.");
     assert.match(initial.detail, /Variance ceiling/);
     assert.equal(initial.badLinks, 0);
     assert.equal(initial.horizontalOverflow, false);
@@ -127,12 +129,16 @@ async function browserSmoke(executable) {
       estimate.value = "log_mass";
       estimate.dispatchEvent(new Event("change"));
       const mass = document.querySelector("#detail-heading").textContent;
+      const massTitle = document.querySelector("#figure-title").textContent;
       estimate.value = "mean_u";
       estimate.dispatchEvent(new Event("change"));
-      return [mass, document.querySelector("#detail-heading").textContent];
+      return [mass, document.querySelector("#detail-heading").textContent,
+        massTitle, document.querySelector("#figure-title").textContent];
     })()`);
     assert.match(metrics[0], /Log interval mass/);
     assert.match(metrics[1], /Normalized mean/);
+    assert.match(metrics[2], /^SciPy estimated log interval mass within 10⁻⁸ of the reference in \d+ of 81 windows\.$/);
+    assert.match(metrics[3], /^SciPy estimated normalized mean within 10⁻⁸ of the reference in \d+ of 81 windows\.$/);
 
     await evaluate('document.querySelector(".tile[aria-pressed=true]").focus()');
     await call("Input.dispatchKeyEvent", { type: "keyDown", key: "ArrowRight", code: "ArrowRight", windowsVirtualKeyCode: 39 });
@@ -159,12 +165,14 @@ async function browserSmoke(executable) {
         document.querySelector("#estimate").value,
         document.querySelector("#case").textContent,
         document.querySelector("#implementation [value=r]").hidden,
+        document.querySelector("#width-context").textContent,
       ];
     })()`);
     assert.equal(sloped[0], "8:0.1");
     assert.equal(sloped[1], sloped[4] ? "scipy" : "r");
     assert.equal(sloped[2], "variance");
     assert.match(sloped[3], /\[8, 8\.1\]/);
+    assert.equal(sloped[5], "Nominal width at a = 8");
 
     const calculator = await evaluate(`(() => {
       const a = document.querySelector("#calc-a");
@@ -189,7 +197,67 @@ async function browserSmoke(executable) {
     assert.match(calculator.variance, /10/);
     await call("Emulation.setDeviceMetricsOverride", { width: 390, height: 844, deviceScaleFactor: 1, mobile: true });
     assert.equal(await evaluate("document.documentElement.scrollWidth > innerWidth"), false);
-    console.log("Chrome demo check passed (local file, 81 cells, selects, width slider, arrow keys, sloped case, calculator, mobile).");
+
+    const precision = await evaluate(`(() => {
+      const choose = (id, value) => {
+        const select = document.getElementById(id);
+        select.value = value;
+        select.dispatchEvent(new Event("change"));
+      };
+      const selectWindow = key => document.querySelector('[data-case="' + key + '"]')
+        .dispatchEvent(new MouseEvent("click"));
+      const readout = () => document.querySelector("#case").textContent;
+      choose("implementation", "window");
+      choose("estimate", "log_mass");
+      selectWindow("40:0.000001");
+      const showcase = readout();
+      selectWindow("1000:0.0001");
+      const deeperTail = readout();
+      choose("estimate", "variance");
+      selectWindow("0:1e-11");
+      return [showcase, deeperTail, readout()];
+    })()`);
+    await call("Page.addScriptToEvaluateOnNewDocument", {
+      source: `Object.defineProperty(globalThis, "GaussianWindowGrid", {
+        configurable: true,
+        set(data) {
+          for (const row of data.rows) {
+            for (const metric of Object.keys(row.r)) row.r[metric] = null;
+          }
+          if (data.validationMetrics) delete data.validationMetrics.r;
+          Object.defineProperty(globalThis, "GaussianWindowGrid", { value: data });
+        }
+      });`,
+    });
+    await call("Page.enable");
+    const loaded = new Promise((resolve, reject) => {
+      const deadline = setTimeout(() => reject(new Error("Core-only demo load timed out.")), 6000);
+      function receive(event) {
+        if (JSON.parse(event.data).method !== "Page.loadEventFired") return;
+        clearTimeout(deadline);
+        socket.removeEventListener("message", receive);
+        resolve();
+      }
+      socket.addEventListener("message", receive);
+    });
+    await call("Page.navigate", { url: page + "?core-only-test" });
+    await loaded;
+    const coreOnly = await evaluate(`({
+      rHidden: document.querySelector("#implementation [value=r]").hidden,
+      staleR: document.querySelector('[aria-labelledby="validation"] table').textContent.includes("R truncnorm"),
+      methods: [...document.querySelectorAll("#validation-results th")].map(cell => cell.textContent),
+    })`);
+    assert.deepEqual({
+      showcaseError: /2\.733 × 10−14 absolute error/.test(precision[0]),
+      deepTailError: /4\.656 × 10−12 absolute error/.test(precision[1]),
+      tinyVarianceError: /6\.550 × 10−15% relative error/.test(precision[2]),
+      ...coreOnly,
+    }, {
+      showcaseError: true, deepTailError: true, tinyVarianceError: true,
+      rHidden: true, staleR: false,
+      methods: ["Gaussian Window", "Adaptive quadrature", "SciPy"],
+    }, `Precision and core-only regression: ${JSON.stringify({ precision, coreOnly })}`);
+    console.log("Chrome demo check passed (controls, calculator, precision, core-only data, mobile).");
   } finally {
     if (socket) socket.close();
     chrome.kill();

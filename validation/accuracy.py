@@ -26,6 +26,7 @@ from setup_native import HERE
 from gaussian_window import window_moments, window_moments_from_width
 
 REFERENCE_DPS = 110
+REFERENCE_EXPORT_DIGITS = 80
 ANCHORS = (0, 1, 5, 8, 20, 40, 100, 1000)
 WIDTHS = tuple(10.0**exponent for exponent in range(-1, -12, -1))
 
@@ -84,6 +85,13 @@ def make_cases():
             )
         )
     ]
+    just_right = math.nextafter(1.0, math.inf)
+    crossing.extend(
+        [
+            Case.endpoints("cross-near-symmetry", "crossing", -1.0, just_right),
+            Case.endpoints("cross-near-symmetry-reflected", "crossing", -just_right, 1.0),
+        ]
+    )
     adjacent = [
         Case.endpoints(f"adjacent-{index}", "adjacent", a, math.nextafter(a, math.inf))
         for index, a in enumerate((0.0, 0.5, 1.0, 40.0, -40.0, 1000.0))
@@ -99,6 +107,8 @@ def make_cases():
         Case.anchored("anchor-input-not-endpoint-width", 40.0, 1e-6),
         Case.anchored("anchor-underflow", 0.0, 1e-180),
         Case.anchored("anchor-crossing", -0.1, 0.23333),
+        Case.anchored("anchor-extreme-tail", 1e18, 1e-19),
+        Case.anchored("anchor-extreme-left-tail", -1e18, 1e-19),
     ]
     return grid + reflected + boundary + crossing + adjacent + underflow + anchored
 
@@ -117,10 +127,17 @@ def mp_input(case):
 
 def mp_quadrature(case, order=None):
     """Return local moments by adaptive high precision or fixed-rule quadrature."""
-    a, _b, width, mode = mp_input(case)
+    a = mp.mpf(case.a)
+    width = mp.mpf(case.width) if case.api == "anchor_width" else mp.mpf(case.b) - a
+    if a >= 0:
+        mode, left_shift = a, mp.mpf(0)
+    elif -a >= width:
+        mode, left_shift = a + width, -width
+    else:
+        mode, left_shift = mp.mpf(0), a
 
     def density(u):
-        shift = (a - mode) + width * u
+        shift = left_shift + width * u
         return mp.exp(-shift * (mode + shift / 2))
 
     if order is None:
@@ -142,10 +159,12 @@ def mp_quadrature(case, order=None):
 
 
 def reference(case):
-    """Closed-form high precision, with local integration for tiny widths."""
+    """High-precision reference at the exact inputs represented by the caller."""
+    # Explicit widths need not be resolvable in the tail's absolute coordinates.
+    # Integrate in local coordinates before forming tail probabilities or moments.
+    if case.api == "anchor_width":
+        return mp_quadrature(case)
     a, b, width, _mode = mp_input(case)
-    # At very small widths use local integration so neither b-a nor a raw second
-    # moment difference can consume the available significand in the oracle.
     if width < mp.mpf("1e-22"):
         return mp_quadrature(case)
     return analytic_reference(a, b, width)
@@ -329,7 +348,10 @@ def accuracy_rows(cases, native, strict):
             "reference_mean_u": float(mean_u),
             "reference_variance_u": float(variance_u),
             "reference_variance": float(ref_variance),
-            "reference_variance_decimal": mp.nstr(ref_variance, 20),
+            "reference_log_mass_decimal": mp.nstr(log_mass, REFERENCE_EXPORT_DIGITS),
+            "reference_mean_u_decimal": mp.nstr(mean_u, REFERENCE_EXPORT_DIGITS),
+            "reference_variance_u_decimal": mp.nstr(variance_u, REFERENCE_EXPORT_DIGITS),
+            "reference_variance_decimal": mp.nstr(ref_variance, REFERENCE_EXPORT_DIGITS),
             "reference_log_variance": float(mp.log(ref_variance)),
             "variance_ceiling": float(width**2 / 4),
             "package_rel_bound": float(result.variance_quadrature_rel_bound),
@@ -339,6 +361,12 @@ def accuracy_rows(cases, native, strict):
                 float(result.log_variance), mp.log(ref_variance)
             ),
         }
+        # The absolute mean can be much smaller than either endpoint.
+        reference_mean = mp.mpf(case.a) + width * mean_u
+        row["reference_mean"] = float(reference_mean)
+        row["reference_mean_decimal"] = mp.nstr(reference_mean, REFERENCE_EXPORT_DIGITS)
+        row["package_mean"] = float(result.mean)
+        row["package_mean_abs_error"] = error_abs(float(result.mean), reference_mean)
         add_metrics(
             row,
             "package",
