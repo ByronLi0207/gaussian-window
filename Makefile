@@ -14,7 +14,7 @@ RUN := uv run --locked --all-groups --no-sync
 PY := $(RUN) python
 COMPARATORS ?=
 
-.PHONY: all all-native deps checks build
+.PHONY: all all-native deps checks build figures
 
 all: deps
 	$(PY) validation/fetch_weather.py
@@ -22,9 +22,12 @@ all: deps
 	$(PY) validation/benchmark.py $(COMPARATORS)
 	$(PY) validation/inference.py
 	$(PY) validation/demo_parity.py --write-assets
+	$(MAKE) figures
+	$(RUN) pytest -q
+
+figures: deps
 	$(PY) validation/make_figures.py
 	$(PY) validation/plot_numerics.py
-	$(RUN) pytest -q
 
 all-native: deps
 	$(PY) validation/setup_native.py r torch apache

@@ -1,21 +1,35 @@
-# Gaussian Window
+# Gaussian Window: Moments of a narrow normal interval
 
-Gaussian Window computes log mass, conditional mean, and conditional variance for narrow standard-normal intervals. On the stress grid below, SciPy returned **60 impossible variances in 81 windows**. Run the quickstart to evaluate the selected window or open the static error atlas to explore all three outputs.
+![Reported variances and the support-based ceiling for a narrow standard-normal interval](validation/figures/accuracy_atlas.png)
 
-![Matched-input error atlas with a narrow-tail counterexample and the interval variance ceiling](validation/figures/accuracy_atlas.png)
+<sub>Figure 1. Conditional variance estimates for [40, 40.000001], evaluated at matched binary64 endpoints.</sub>
 
-## Quickstart
+Gaussian Window computes log probability mass, conditional mean, and conditional variance for narrow standard-normal intervals. SciPy returned 60 impossible variances in 81 stress-test windows. The [interactive comparison](docs/index.html) shows the three quantities and lets you evaluate your own interval. [Recorded test results](validation/summary.json)
 
-Run the command below from a local checkout with Python 3.13 and uv available. [uv installation](https://docs.astral.sh/uv/)
+## Installation
+
+From a local checkout with Python 3.13 and uv available, install the package in its locked environment. [uv installation](https://docs.astral.sh/uv/)
 
 ```sh
-uv run --locked python -c \
-  'from gaussian_window import window_moments; print(window_moments(40, 40.000001).variance)'
+uv sync --locked
 ```
 
-Open [`docs/index.html`](docs/index.html) from the checkout to use the interactive atlas offline. It can be served from the `docs/` directory of a static host. The [recorded parity check](validation/demo_parity.csv) compares its JavaScript kernel with the Python package.
+## Usage
 
-## Use the package
+Evaluate the conditional variance for the interval in Figure 1.
+
+```sh
+uv run --locked python - <<'PY'
+from gaussian_window import window_moments
+
+result = window_moments(40, 40.000001)
+print(result.variance)
+PY
+```
+
+Open [`docs/index.html`](docs/index.html) from the checkout to use the interactive comparison offline. It can be served from the `docs/` directory of a static host. The [recorded parity check](validation/demo_parity.csv) compares its JavaScript kernel with the Python package.
+
+### Batch inputs and explicit widths
 
 The functions accept broadcastable real inputs and evaluate them in binary64. Both endpoints must be finite and distinct, and the drop from the highest to the lowest log density on each window must be at most one.
 
@@ -41,7 +55,7 @@ print(window.log_mass, window.log_variance)
 
 `rtol` is a positive relative quadrature target at most one. The package selects a common order for a batch. Pass `order=` to study a fixed rule even when it exceeds the requested error budget. Scalar calls return scalar fields, and array calls return fields with the broadcast shape. Unsupported windows raise `ValueError`. For a nonstandard normal, first standardize the endpoints (or anchor and width), then map the conditional mean and variance back with the location and scale. Use the standardized log mass directly.
 
-## Why it works
+## Numerical method
 
 With $h=b-a$, use $u=(x-a)/h$ and divide the density by its value at the mode within the window. Integrate the scaled density and its positively weighted centered squared deviations. In particular, the unscaled variance is
 
@@ -51,17 +65,24 @@ $$
 
 Here $D(u)$ is the log-density drop from the mode. Positivity and polynomial exactness give a uniform bound on the quadratic expectations before minimization. The resulting variance bound informs order selection. [Full derivation and formulas](paper/technical-note.md)
 
-## Evidence and limits
+## Validation
 
 - The [matched-input accuracy table](validation/accuracy.csv) records log-mass, local-mean, and variance differences against a high-precision reference. It includes supported density slopes near the boundary, reflection pairs, windows crossing the mode, adjacent floats, and an explicit-width case. The [bound study](validation/bound_study.csv) varies order where the truncation error can be measured independently of binary64 arithmetic.
 - The [comparison guide](validation/README.md#comparators-and-timing) covers SciPy, R `truncnorm`, the stable truncated Gaussian Torch package, and Apache Commons Statistics. Scaled adaptive quadrature already solves the accuracy problem on these inputs. The package adds a variance bound and is faster in the measured batch, while adaptive quadrature is faster in the measured scalar case.
 - The [statistical checks](validation/README.md#statistical-consequences) examine a hard-truncated Gaussian location likelihood with known scale, and a separate rounded-temperature working likelihood. The former tests how variance error propagates to Wald intervals. The latter checks whether the fit changes on ordinary public rounding bins.
-- The runtime has a narrow scope. General truncated-normal software offers intervals with large density drops, infinite endpoints, distributions and samplers. This package uses finite narrow windows and returns a variance quadrature target and local or log-scale outputs. The bound excludes floating-point rounding. Endpoint rounding, subnormal variance, and finite representation of log mass are described in the [technical note](paper/technical-note.md#inputs-and-numerical-comparisons).
 
-## Reproduce or check the build
+## Limitations
+
+The runtime has a narrow scope. General truncated-normal software offers intervals with large density drops, infinite endpoints, distributions and samplers. This package uses finite narrow windows and returns a variance quadrature target and local or log-scale outputs. The bound excludes floating-point rounding. Endpoint rounding, subnormal variance, and finite representation of log mass are described in the [technical note](paper/technical-note.md#inputs-and-numerical-comparisons).
+
+## Reproduction
 
 ```sh
 make all
 ```
 
-The locked analysis rebuilds the comparisons, inferential results, figures, and browser data. `make all-native` also provisions and requires the pinned R, Torch, and Java comparisons on the benchmark platform. The [validation guide](validation/README.md) lists prerequisites and explains the benchmark conditions. Use `make checks` for tests, lint, and types, and `make build` for the wheel and source distribution. The source fixture is bundled with its [data licence](validation/data/README.md). [Citation](CITATION.cff) · [Changelog](CHANGELOG.md) · [MIT licence](LICENSE)
+The locked analysis rebuilds the comparisons, inferential results, figures, and browser data. `make all-native` also provisions and requires the pinned R, Torch, and Java comparisons on the benchmark platform. Use `make figures` to redraw the figures and portfolio cover from the recorded validation tables. The [validation guide](validation/README.md) lists prerequisites and explains the benchmark conditions. Use `make checks` for tests, lint, and types, and `make build` for the wheel and source distribution. [Portfolio cover](validation/figures/cover.png)
+
+## Citation and licences
+
+Cite the software using the [citation metadata](CITATION.cff). The source fixture is bundled with its [data licence](validation/data/README.md). [Changelog](CHANGELOG.md) · [MIT licence](LICENSE)

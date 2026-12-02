@@ -4,19 +4,19 @@
   const kernel = globalThis.GaussianWindow;
   const data = globalThis.GaussianWindowGrid;
   const byId = id => document.getElementById(id);
-  const buttons = query => [...document.querySelectorAll(query)];
 
-  const implementations = {
-    scipy: "SciPy",
-    r: "R truncnorm",
-    window: "Gaussian Window",
-  };
+  const implementations = { scipy: "SciPy", r: "R truncnorm", window: "Gaussian Window" };
   const metrics = {
     variance: { label: "Conditional variance", threshold: 0.01, thresholdLabel: "1% relative error" },
     log_mass: { label: "Log interval mass", threshold: 1e-8, thresholdLabel: "10⁻⁸ absolute error" },
     mean_u: { label: "Normalized mean", threshold: 1e-8, thresholdLabel: "10⁻⁸ absolute error" },
   };
-  const symbols = { close: "·", large: "≈", invalid: "×", unavailable: "—", outside: "" };
+  const shapes = {
+    close: "M -2.3 0 a 2.3 2.3 0 1 0 4.6 0 a 2.3 2.3 0 1 0 -4.6 0",
+    large: "M 0 -4 L 4 0 L 0 4 L -4 0 Z",
+    invalid: "M -4 -4 L 4 4 M -4 4 L 4 -4",
+    unavailable: "M -4 0 L 4 0",
+  };
 
   const keyOf = (a, nominalWidth) => `${a}:${nominalWidth}`;
   const grid = new Map(data.rows.map(row => {
@@ -25,10 +25,17 @@
   }));
   const anchors = [...new Set(data.rows.map(row => row.a))].sort((a, b) => a - b);
   const widths = [...new Set(data.rows.map(row => row.nominalWidth))].sort((a, b) => b - a);
-  const hasR = data.rows.some(row => row.r.variance !== null);
-  document.querySelector("[data-method=r]").hidden = !hasR;
   const tiles = new Map();
   const chart = byId("chart");
+  const widthInput = byId("window-width");
+  const estimateInput = byId("estimate");
+  const methodInput = byId("implementation");
+  methodInput.querySelector('[value="r"]').hidden = !data.rows.some(row => row.r.variance !== null);
+  const axis = { left: 60, right: 898, top: 31, bottom: 268 };
+  const dx = (axis.right - axis.left) / widths.length;
+  const dy = (axis.bottom - axis.top) / anchors.length;
+  const xAt = column => axis.left + (column + .5) * dx;
+  const yAt = row => axis.top + (row + .5) * dy;
   let method = "scipy";
   let metric = "variance";
   let selected = grid.get(keyOf(40, 1e-6));
@@ -67,103 +74,101 @@
   function legendDescriptions() {
     const { thresholdLabel } = metrics[metric];
     return {
-      close: `Below ${thresholdLabel}`,
-      large: `At or above ${thresholdLabel}`,
-      ...(metric === "variance" ? { invalid: "Impossible variance" } : {}),
-      ...(metric === "log_mass" || data.rows.some(row => row[method][metric] === null)
-        ? { unavailable: "Estimate unavailable" } : {}),
-      outside: "Outside supported scope",
+      close: `error below ${thresholdLabel}`,
+      large: `error at or above ${thresholdLabel}`,
+      invalid: "impossible variance",
+      unavailable: "estimate unavailable",
     };
   }
 
-  function detailStory(row, state, value) {
+  function renderDetails() {
+    const interval = `[${selected.a}, ${selected.b}]`;
     const name = implementations[method];
-    if (state === "unavailable") return `${name} provides no finite estimate of this quantity in the comparison.`;
-    if (state === "invalid") {
-      if (!Number.isFinite(value)) return `<strong>${name}</strong> returns a nonfinite variance.`;
-      if (value <= 0) return `<strong>${name}</strong> returns a nonpositive variance for a window with positive width.`;
-      return `<strong>${name}</strong> is ${formatValue(value / row.varianceCeiling, 2)} times the variance ceiling.`;
+    const value = selected[method][metric];
+    const state = cellBand(selected);
+    const label = metrics[metric].label.toLowerCase();
+    const valueLabel = formatValue(value, metric === "variance" ? 3 : 7);
+    let finding;
+    if (state === "unavailable") {
+      finding = `${name} has no finite ${label} in this comparison`;
+    } else if (state === "invalid" && Number.isFinite(value) && value > selected.varianceCeiling) {
+      finding = `${name} gives a variance of ${valueLabel}, which is ${formatValue(value / selected.varianceCeiling, 2)} times the ceiling of ${formatValue(selected.varianceCeiling)}`;
+    } else if (state === "invalid") {
+      finding = `${name} gives a ${Number.isFinite(value) ? "nonpositive" : "nonfinite"} variance`;
+    } else {
+      const error = displayedError(value, selected);
+      const errorLabel = metric === "variance"
+        ? `${formatValue(100 * error)}% relative error`
+        : `${formatValue(error)} absolute error`;
+      finding = `${name} gives a ${label} of ${valueLabel}, with ${errorLabel}`;
     }
-    const error = displayedError(value, row);
-    const description = metric === "variance"
-      ? `${formatValue(100 * error)}% relative error`
-      : `${formatValue(error)} absolute error`;
-    return `<strong>${name}</strong> has ${description} on this window.`;
+
+    byId("case").innerHTML = `For ${interval}, ${finding}.`;
+    byId("detail-heading").textContent = metrics[metric].label;
+    const measurements = [
+      ...(metric === "variance" ? [["Variance ceiling", selected.varianceCeiling]] : []),
+      ["High-precision reference", selected.reference[metric]],
+      ...Object.entries(implementations).map(([id, caption]) => [caption, selected[id][metric]]),
+    ];
+    byId("case-values").innerHTML = measurements.map(([caption, number]) =>
+      `<tr><td>${caption}</td><td>${formatValue(number, metric === "variance" ? 3 : 7)}</td></tr>`
+    ).join("");
   }
 
-  function renderDetails() {
-    const row = selected;
-    const selectedMetric = metrics[metric].label;
-    const selectedValue = row[method][metric];
-    const description = {
-      variance: "Any distribution supported on this interval has variance at most the squared width divided by four.",
-      log_mass: "Log probability of the standard normal falling within this window, using the natural logarithm.",
-      mean_u: "The mean on the scale from 0 at the lower endpoint to 1 at the upper endpoint.",
-    }[metric];
-    const measurements = [
-      ...(metric === "variance" ? [["Variance ceiling", row.varianceCeiling, ""]] : []),
-      ["High-precision reference", row.reference[metric], ""],
-      ...Object.entries(implementations).map(([id, caption]) => [
-        caption,
-        row[id][metric],
-        id === "window" ? "computed" : metric === "variance" &&
-          varianceImpossible(row[id][metric], row.varianceCeiling) ? "is-impossible" : "",
-      ]),
-    ];
-    byId("case").innerHTML = `
-      <h3>${selectedMetric}</h3>
-      <p class="interval">[${row.a}, ${row.b}]</p>
-      <p class="case-description">${description}</p>
-      <dl class="case-data">
-        ${measurements.map(([caption, value, style]) =>
-          `<div class="${style}"><dt>${caption}</dt><dd>${formatValue(value, metric === "variance" ? 3 : 7)}</dd></div>`
-        ).join("")}
-      </dl>
-      <p class="case-story">${detailStory(row, cellBand(row), selectedValue)}</p>`;
+  function chartElement(tag, attrs, text = "", parent = chart) {
+    const node = document.createElementNS("http://www.w3.org/2000/svg", tag);
+    for (const [name, value] of Object.entries(attrs)) node.setAttribute(name, value);
+    node.textContent = text;
+    parent.append(node);
+    return node;
+  }
+
+  function widthLabel(width) {
+    const power = String(Math.round(Math.log10(width)));
+    const superscript = { "-": "⁻", "0": "⁰", "1": "¹", "2": "²", "3": "³", "4": "⁴", "5": "⁵", "6": "⁶", "7": "⁷", "8": "⁸", "9": "⁹" };
+    return "10" + [...power].map(char => superscript[char]).join("");
   }
 
   function renderGrid() {
     const legend = legendDescriptions();
-    for (const [key, button] of tiles) {
+    for (const [key, { button, marker, title }] of tiles) {
       const row = grid.get(key);
       const state = cellBand(row);
-      const name = implementations[method];
+      const active = row === selected;
       button.dataset.band = state;
-      button.textContent = symbols[state];
-      button.setAttribute("aria-pressed", String(row === selected));
-      button.tabIndex = row === selected ? 0 : -1;
-      const description = `${name}, ${metrics[metric].label}, lower endpoint ${row.a}, nominal width ${row.nominalWidth}: ${legend[state] ?? "Estimate unavailable"}`;
+      marker.setAttribute("d", shapes[state]);
+      button.setAttribute("aria-pressed", String(active));
+      button.setAttribute("tabindex", active ? "0" : "-1");
+      const description = `${implementations[method]}, ${metrics[metric].label}, lower endpoint ${row.a}, nominal width ${row.nominalWidth}, ${legend[state]}`;
       button.setAttribute("aria-label", description);
-      button.title = description;
+      title.textContent = description;
     }
-    byId("legend").innerHTML = Object.entries(legend).map(([state, label]) =>
-      `<span><i class="swatch ${state}" aria-hidden="true">${symbols[state]}</i>${label}</span>`
-    ).join("");
+    widthInput.min = String(widths.findIndex(width => grid.has(keyOf(selected.a, width))));
+    widthInput.value = String(widths.indexOf(selected.nominalWidth));
+    const width = widthLabel(selected.nominalWidth);
+    widthInput.setAttribute("aria-valuetext", width);
+    byId("width-value").textContent = width;
+    byId("plot-selection").textContent = `Selected window [${selected.a}, ${selected.b}]`;
+    const invalid = metric === "variance" ? " A cross marks a variance outside the possible range." : "";
+    const unavailable = data.rows.some(row => row[method][metric] === null) ? " A dash marks an unavailable estimate." : "";
+    const { thresholdLabel } = metrics[metric];
+    byId("legend").textContent = `Dots mark errors below ${thresholdLabel} and diamonds mark larger errors.${invalid}${unavailable} Blank positions are outside the supported domain.`;
     renderDetails();
-  }
-
-  function chartElement(tag, className, text = "") {
-    const element = document.createElement(tag);
-    element.className = className;
-    element.textContent = text;
-    chart.append(element);
-    return element;
   }
 
   function selectRow(row, moveFocus = false) {
     selected = row;
     renderGrid();
-    if (moveFocus) tiles.get(keyOf(row.a, row.nominalWidth)).focus();
-  }
-
-  function markPressed(group, active) {
-    for (const button of buttons(`[data-${group}]`)) {
-      button.setAttribute("aria-pressed", String(button.dataset[group] === active));
-    }
+    if (moveFocus) tiles.get(keyOf(row.a, row.nominalWidth)).button.focus();
   }
 
   function steer(event, row, column) {
     const steps = { ArrowUp: [-1, 0], ArrowDown: [1, 0], ArrowLeft: [0, -1], ArrowRight: [0, 1] };
+    if (event.key === "Enter" || event.key === " ") {
+      event.preventDefault();
+      selectRow(grid.get(keyOf(anchors[row], widths[column])));
+      return;
+    }
     if (!(event.key in steps)) return;
     event.preventDefault();
     const [stepRow, stepColumn] = steps[event.key];
@@ -181,56 +186,54 @@
   }
 
   const impossibleCount = data.rows.filter(row => varianceImpossible(row.scipy.variance, row.varianceCeiling)).length;
-  byId("headline-count").innerHTML = `${impossibleCount} <span class="denominator">/ ${data.rows.length}</span>`;
-  byId("headline-count").setAttribute("aria-label", `${impossibleCount} of ${data.rows.length} SciPy cases`);
-  const referencePrecision = data.referencePrecision ? ` with ${data.referencePrecision}-digit arithmetic` : "";
-  byId("grid-description").textContent =
-    `Compare standard normal windows with results computed${referencePrecision}. Select a cell to inspect the estimates.`;
-  chartElement("div", "axis-title", "Nominal interval width");
-  chartElement("div", "vertical-axis", "Lower bound");
-  for (const width of widths) {
-    const label = chartElement("div", "tick");
-    label.innerHTML = `10<sup>${String(Math.round(Math.log10(width))).replace("-", "−")}</sup>`;
+  const findingCount = `${impossibleCount} of ${data.rows.length}`;
+  byId("headline-count").textContent = findingCount;
+  byId("figure-title").textContent = `SciPy returned impossible variances in ${findingCount} windows.`;
+  byId("grid-description").textContent = `Figure 1. Errors across narrow standard-normal intervals against a ${data.referencePrecision}-digit reference.`;
+
+  chartElement("text", { x: 2, y: 19, class: "axis-label" }, "Lower endpoint");
+  chartElement("text", { id: "plot-selection", x: axis.right, y: 19, class: "figure-annotation", "text-anchor": "end" });
+  for (const [y, anchor] of anchors.entries()) {
+    const position = yAt(y);
+    chartElement("line", { x1: axis.left, x2: axis.right, y1: position, y2: position, class: "gridline" });
+    chartElement("text", { x: axis.left - 10, y: position + 4, class: "tick", "text-anchor": "end" }, String(anchor));
   }
+  chartElement("line", { x1: axis.left, x2: axis.right, y1: axis.bottom, y2: axis.bottom, class: "baseline" });
+  for (const [x, width] of widths.entries()) {
+    chartElement("text", { x: xAt(x), y: axis.bottom + 18, class: "tick", "text-anchor": "middle" }, widthLabel(width));
+  }
+  chartElement("text", { x: (axis.left + axis.right) / 2, y: 307, class: "axis-label", "text-anchor": "middle" }, "Nominal interval width");
+
   for (const [y, a] of anchors.entries()) {
-    chartElement("div", "tick-row", String(a));
     for (const [x, width] of widths.entries()) {
       const key = keyOf(a, width);
       const row = grid.get(key);
-      if (!row) {
-        const outside = chartElement("div", "outside");
-        outside.title = "Outside supported scope";
-        outside.setAttribute("aria-hidden", "true");
-        continue;
-      }
-      const button = chartElement("button", "tile");
-      button.type = "button";
-      button.dataset.case = key;
+      if (!row) continue;
+      const button = chartElement("g", { class: "tile", role: "button", "data-case": key, transform: `translate(${xAt(x)} ${yAt(y)})` });
+      const title = chartElement("title", {}, "", button);
+      chartElement("rect", { x: -dx / 2, y: -dy / 2, width: dx, height: dy, class: "target" }, "", button);
+      chartElement("circle", { r: 10, class: "selection" }, "", button);
+      const marker = chartElement("path", { class: "marker" }, "", button);
       button.addEventListener("click", () => selectRow(row));
       button.addEventListener("keydown", event => steer(event, y, x));
-      tiles.set(key, button);
+      tiles.set(key, { button, title, marker });
     }
   }
-  for (const button of buttons("[data-method]")) {
-    button.addEventListener("click", () => {
-      method = button.dataset.method;
-      markPressed("method", method);
-      renderGrid();
-    });
-  }
-  for (const button of buttons("[data-metric]")) {
-    button.addEventListener("click", () => {
-      metric = button.dataset.metric;
-      markPressed("metric", metric);
-      renderGrid();
-    });
-  }
+  estimateInput.addEventListener("change", () => {
+    metric = estimateInput.value;
+    renderGrid();
+  });
+  methodInput.addEventListener("change", () => {
+    method = methodInput.value;
+    renderGrid();
+  });
+  widthInput.addEventListener("input", () => {
+    selectRow(grid.get(keyOf(selected.a, widths[Number(widthInput.value)])));
+  });
   byId("sloped-window").addEventListener("click", () => {
     const sloped = grid.get(keyOf(8, 0.1));
-    metric = "variance";
-    method = sloped.r.variance === null ? "scipy" : "r";
-    markPressed("metric", metric);
-    markPressed("method", method);
+    metric = estimateInput.value = "variance";
+    method = methodInput.value = sloped.r.variance === null ? "scipy" : "r";
     selectRow(sloped, true);
   });
   renderGrid();
@@ -243,7 +246,7 @@
   }
 
   function calculate() {
-    const reportingFields = [...byId("calculator-output").querySelectorAll("dd")];
+    const reportingFields = [...byId("calculator-output").querySelectorAll("tbody td[id]")];
     try {
       const a = inputNumber("calc-a", "Enter a finite lower endpoint.");
       const widthMode = byId("calc-mode").value === "width";

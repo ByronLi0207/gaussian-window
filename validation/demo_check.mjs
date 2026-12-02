@@ -109,24 +109,27 @@ async function browserSmoke(executable) {
       cells: document.querySelectorAll(".tile").length,
       selected: document.querySelector(".tile[aria-pressed=true]").dataset.case,
       headline: document.querySelector("#headline-count").textContent,
-      detail: document.querySelector("#case").textContent,
+      detail: document.querySelector("#case-values").textContent,
       badLinks: [...document.querySelectorAll("a[href^='#']")].filter(a => !a.hash || !document.querySelector(a.hash)).length,
       horizontalOverflow: document.documentElement.scrollWidth > innerWidth,
       resources: performance.getEntriesByType("resource").map(resource => resource.name)
     })`);
-    assert.match(initial.title, /A variance that\s+cannot exist/);
+    assert.match(initial.title, /Gaussian Window: moments of narrow normal intervals/);
     assert.equal(initial.cells, 81);
     assert.equal(initial.selected, "40:0.000001");
-    assert.match(initial.headline, /\d+\s*\/\s*81/);
+    assert.equal(initial.headline, "60 of 81");
     assert.match(initial.detail, /Variance ceiling/);
     assert.equal(initial.badLinks, 0);
     assert.equal(initial.horizontalOverflow, false);
     assert(initial.resources.every(url => url.startsWith("file:")), "The local demo requested no remote assets.");
     const metrics = await evaluate(`(() => {
-      document.querySelector("[data-metric=log_mass]").click();
-      const mass = document.querySelector("#case").textContent;
-      document.querySelector("[data-metric=mean_u]").click();
-      return [mass, document.querySelector("#case").textContent];
+      const estimate = document.querySelector("#estimate");
+      estimate.value = "log_mass";
+      estimate.dispatchEvent(new Event("change"));
+      const mass = document.querySelector("#detail-heading").textContent;
+      estimate.value = "mean_u";
+      estimate.dispatchEvent(new Event("change"));
+      return [mass, document.querySelector("#detail-heading").textContent];
     })()`);
     assert.match(metrics[0], /Log interval mass/);
     assert.match(metrics[1], /Normalized mean/);
@@ -137,19 +140,30 @@ async function browserSmoke(executable) {
     assert.equal(await evaluate('document.activeElement.dataset.case'), "40:1e-7");
     assert.equal(await evaluate('document.activeElement.getAttribute("aria-pressed")'), "true");
 
+    const width = await evaluate(`(() => {
+      const width = document.querySelector("#window-width");
+      width.value = "7";
+      width.dispatchEvent(new Event("input"));
+      return [
+        document.querySelector(".tile[aria-pressed=true]").dataset.case,
+        document.querySelector("#width-value").textContent,
+      ];
+    })()`);
+    assert.deepEqual(width, ["40:1e-8", "10⁻⁸"]);
+
     const sloped = await evaluate(`(() => {
       document.querySelector("#sloped-window").click();
       return [
         document.activeElement.dataset.case,
-        document.querySelector("[data-method][aria-pressed=true]").dataset.method,
-        document.querySelector("[data-metric=variance]").getAttribute("aria-pressed"),
+        document.querySelector("#implementation").value,
+        document.querySelector("#estimate").value,
         document.querySelector("#case").textContent,
-        document.querySelector("[data-method=r]").hidden,
+        document.querySelector("#implementation [value=r]").hidden,
       ];
     })()`);
     assert.equal(sloped[0], "8:0.1");
     assert.equal(sloped[1], sloped[4] ? "scipy" : "r");
-    assert.equal(sloped[2], "true");
+    assert.equal(sloped[2], "variance");
     assert.match(sloped[3], /\[8, 8\.1\]/);
 
     const calculator = await evaluate(`(() => {
@@ -175,7 +189,7 @@ async function browserSmoke(executable) {
     assert.match(calculator.variance, /10/);
     await call("Emulation.setDeviceMetricsOverride", { width: 390, height: 844, deviceScaleFactor: 1, mobile: true });
     assert.equal(await evaluate("document.documentElement.scrollWidth > innerWidth"), false);
-    console.log("Chrome demo check passed (local file, 81 cells, controls, arrow keys, sloped case, calculator, mobile).");
+    console.log("Chrome demo check passed (local file, 81 cells, selects, width slider, arrow keys, sloped case, calculator, mobile).");
   } finally {
     if (socket) socket.close();
     chrome.kill();

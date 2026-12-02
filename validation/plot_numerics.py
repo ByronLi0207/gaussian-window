@@ -1,79 +1,83 @@
-"""Plot the error-bound study on the high-curvature window near the domain limit."""
+"""Plot recorded quadrature and binary64 errors near the input-domain limit."""
+
+from __future__ import annotations
 
 import csv
-import os
-from pathlib import Path
 
-HERE = Path(__file__).resolve().parent
+from figure_style import COLORS, SANS, finish, new_figure, style_axes
+from make_figures import CREDIT, HERE, scientific
+from matplotlib.ticker import NullLocator
 
 
-def main():
-    os.environ.setdefault("MPLCONFIGDIR", str(HERE.parent / ".cache" / "matplotlib"))
-    os.environ.setdefault("MPLBACKEND", "Agg")
-    import matplotlib.pyplot as plt
-
+def main() -> None:
     with (HERE / "bound_study.csv").open(newline="", encoding="utf-8") as stream:
         rows = [row for row in csv.DictReader(stream) if row["case_id"] == "quadratic-near-limit"]
     orders = [int(row["order"]) for row in rows]
-    palette = {
-        "ink": "#162824",
-        "paper": "#f6f3eb",
-        "grid": "#daddd3",
-        "muted": "#4e615a",
-        "green": "#1d6659",
-        "orange": "#a13724",
-    }
-    plt.rcParams.update(
-        {
-            "font.family": "DejaVu Sans",
-            "font.size": 12,
-            "text.color": palette["ink"],
-            "axes.labelcolor": palette["ink"],
-            "xtick.color": palette["muted"],
-            "ytick.color": palette["muted"],
-            "mathtext.default": "regular",
-        }
-    )
-    fig, ax = plt.subplots(figsize=(10.5, 5.6), dpi=144, facecolor=palette["paper"])
-    ax.set_facecolor(palette["paper"])
-    fig.text(0.125, 0.925, "When rounding overtakes quadrature error", weight="bold", size=20)
-    fig.text(
-        0.125,
-        0.865,
-        "A standard-normal window with nearly one unit of log-density drop",
-        color=palette["muted"],
-        size=11,
+    terminal_order = orders[-1]
+    terminal_error = float(rows[-1]["binary64_relative_error_total"])
+    fig, ax = new_figure(
+        title=(
+            f"At {terminal_order} nodes, binary64 variance error was about "
+            f"{scientific(terminal_error, decimals=0)}."
+        ),
+        subtitle="Relative variance error by Gauss–Legendre order near the log-density drop limit",
+        height_px=1000,
+        title_chars=48,
     )
     series = (
-        ("package_relative_bound", "Theoretical quadrature bound", palette["green"], "s"),
-        ("high_precision_rule_relative_error", "High-precision rule error", palette["ink"], "o"),
-        ("binary64_relative_error_total", "Total binary64 error", palette["orange"], "D"),
+        ("package_relative_bound", "Theoretical bound", COLORS["dek"], "s", -3, (6, 10)),
+        (
+            "high_precision_rule_relative_error",
+            "High-precision rule",
+            COLORS["ink"],
+            "o",
+            -1,
+            (6, 3),
+        ),
+        ("binary64_relative_error_total", "Binary64 total", COLORS["main"], "D", -1, (6, 5)),
     )
-    for field, label, color, marker in series:
+    for field, label, color, marker, index, offset in series:
+        values = [float(row[field]) for row in rows]
         ax.semilogy(
             orders,
-            [float(row[field]) for row in rows],
-            label=label,
+            values,
             color=color,
             marker=marker,
-            linewidth=1.9,
-            markersize=5,
-            markeredgewidth=1.5,
-            markerfacecolor=palette["paper"],
+            lw=1.2,
+            ms=4.2,
+            markerfacecolor="white",
+        )
+        value = values[index]
+        ax.annotate(
+            f"{label}\n{scientific(value)}",
+            (orders[index], value),
+            xytext=offset,
+            textcoords="offset points",
+            va="bottom" if label == "Theoretical bound" else "center",
+            fontsize=9,
+            color=color,
+            family=SANS,
+            linespacing=1.2,
+            bbox={"facecolor": "white", "edgecolor": "none", "pad": 1.0},
         )
     ax.set_xticks(orders)
-    ax.set_xlabel("Gauss–Legendre nodes")
-    ax.set_ylabel("Relative variance error")
-    ax.grid(axis="y", color=palette["grid"], lw=0.7)
-    ax.set_axisbelow(True)
-    for spine in ("top", "right"):
-        ax.spines[spine].set_visible(False)
-    for spine in ("left", "bottom"):
-        ax.spines[spine].set_color(palette["muted"])
-    ax.legend(loc="lower left", frameon=False, fontsize=10)
-    fig.subplots_adjust(top=0.81, bottom=0.15, left=0.125, right=0.96)
-    fig.savefig(HERE / "bound_study.png", facecolor=fig.get_facecolor())
-    plt.close(fig)
+    ax.set_xlim(1.25, terminal_order + 4.3)
+    ax.set_yticks(
+        [10.0**power for power in range(0, -31, -5)],
+        [rf"$10^{{{power}}}$" for power in range(0, -31, -5)],
+    )
+    ax.yaxis.set_minor_locator(NullLocator())
+    ax.set_ylim(2e-32, 1e2)
+    style_axes(ax, grid_axis="y")
+    ax.set_xlabel("Gauss–Legendre nodes", color=COLORS["dek"], family=SANS, fontsize=9.5)
+    finish(
+        fig,
+        note="The bound controls quadrature error in exact arithmetic. Total error includes rounding.",
+        source="validation/bound_study.csv (quadratic-near-limit)",
+        credit=CREDIT,
+        path=HERE / "bound_study.png",
+    )
+    print("Rendered validation/bound_study.png")
 
 
 if __name__ == "__main__":

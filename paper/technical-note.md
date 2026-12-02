@@ -43,6 +43,10 @@ $$
 
 Both denominators are positive for a nondegenerate window. The bound increases with $M$ and decreases with $n$ on the supported domain because $\delta_{n+1}/\delta_n=M/(2n)$. This lets one scan from the smallest admissible order and choose a common order using the largest drop in a batch. The public result exposes the relative and absolute bounds, with natural logarithms for values too small for ordinary representation. The returned numbers evaluate these exact-arithmetic formulas in binary64. They do not bound rounding in the inputs, nodes, elementary functions, or accumulation. The [bound study](../validation/bound_study.csv) separates resolved quadrature error from the binary64 discrepancies by evaluating the quadrature rule itself in high precision.
 
+![Relative variance error and its quadrature bound by quadrature order](../validation/bound_study.png)
+
+<sub>Figure 1. Exact-arithmetic bound, high-precision quadrature error, and total binary64 discrepancy for the near-limit quadratic window.</sub>
+
 ## Inputs and numerical comparisons
 
 The endpoint API converts $a$ and $b$ to binary64 and takes those two represented endpoints as its input definition. The width API uses the real sum $a+h$ of the two independently represented inputs as the conceptual upper endpoint. It can retain an interval whose upper endpoint would round back to the anchor. The [input comparison](../validation/input_definitions.csv) measures the difference between exact decimal endpoints and their binary64 versions. The [accuracy table](../validation/accuracy.csv) compares methods at matched binary inputs. Absolute log-mass error, absolute local-mean error, and relative variance error describe different scales and are reported separately.
