@@ -177,26 +177,88 @@ async function browserSmoke(executable) {
     const calculator = await evaluate(`(() => {
       const a = document.querySelector("#calc-a");
       const second = document.querySelector("#calc-second");
+      const mode = document.querySelector("#calc-mode");
+      const form = document.querySelector("#calculator-form");
+      const results = () => [...document.querySelectorAll("#calculator-output td[id]")]
+        .map(cell => cell.textContent);
+      const cleared = () => results().every(text => text === "—");
+      const originalVariance = document.querySelector("#calc-variance").textContent;
+      mode.value = "width";
+      mode.dispatchEvent(new Event("change"));
+      const modeCleared = cleared();
+      const modeStatus = document.querySelector("#calc-status")?.textContent;
+      form.requestSubmit();
+      const widthError = document.querySelector("#calc-error").textContent;
+      mode.value = "endpoints";
+      mode.dispatchEvent(new Event("change"));
       a.value = "40";
       second.value = "40";
-      document.querySelector("#calculator-form").requestSubmit();
+      form.requestSubmit();
       const error = document.querySelector("#calc-error").textContent;
-      document.querySelector("#calc-mode").value = "width";
-      document.querySelector("#calc-mode").dispatchEvent(new Event("change"));
+      mode.value = "width";
+      mode.dispatchEvent(new Event("change"));
       second.value = "1e-20";
-      document.querySelector("#calculator-form").requestSubmit();
+      form.requestSubmit();
+      const variance = document.querySelector("#calc-variance").textContent;
+      const inputsCleared = [];
+      for (const [id, value] of [["calc-a", "20"], ["calc-second", "2e-20"], ["calc-rtol", "1e-8"]]) {
+        const input = document.getElementById(id);
+        input.value = value;
+        input.dispatchEvent(new Event("input", { bubbles: true }));
+        inputsCleared.push(cleared());
+        form.requestSubmit();
+      }
       return {
+        originalVariance, modeCleared, modeStatus, widthError, inputsCleared,
+        finalStatus: document.querySelector("#calc-status")?.textContent,
         error, finalError: document.querySelector("#calc-error").textContent,
         logMass: document.querySelector("#calc-log_mass").textContent,
-        variance: document.querySelector("#calc-variance").textContent,
+        variance,
       };
     })()`);
+    assert.match(calculator.originalVariance, /10/);
+    assert.match(calculator.widthError, /log-density drop/i);
     assert.match(calculator.error, /endpoints|width/i);
     assert.equal(calculator.finalError, "");
     assert.match(calculator.logMass, /[−-]\d/);
     assert.match(calculator.variance, /10/);
-    await call("Emulation.setDeviceMetricsOverride", { width: 390, height: 844, deviceScaleFactor: 1, mobile: true });
-    assert.equal(await evaluate("document.documentElement.scrollWidth > innerWidth"), false);
+    assert.match(calculator.modeStatus, /calculate moments/i);
+    assert.equal(calculator.finalStatus, "");
+    const mobile = [];
+    for (const width of [390, 400]) {
+      await call("Emulation.setDeviceMetricsOverride", { width, height: 844, deviceScaleFactor: 1, mobile: true });
+      mobile.push(await evaluate(`new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(() => {
+        const chart = document.querySelector("#chart");
+        const frame = chart.parentElement;
+        const ticks = [...chart.querySelectorAll('.tick[text-anchor="middle"]')]
+          .map(tick => tick.getBoundingClientRect());
+        resolve({
+          width: innerWidth,
+          pageOverflow: document.documentElement.scrollWidth > innerWidth,
+          chartOverflow: frame.scrollWidth > frame.clientWidth,
+          cells: chart.querySelectorAll(".tile").length,
+          tickCount: ticks.length,
+          readableTicks: ticks.every((tick, i) =>
+            tick.height >= 11 && (!i || ticks[i - 1].right < tick.left)),
+        });
+      })))`));
+    }
+    assert.deepEqual({
+      modeCleared: calculator.modeCleared,
+      inputsCleared: calculator.inputsCleared,
+      mobile,
+    }, {
+      modeCleared: true,
+      inputsCleared: [true, true, true],
+      mobile: [390, 400].map(width => ({
+        width, pageOverflow: false, chartOverflow: false, cells: 81,
+        tickCount: 11, readableTicks: true,
+      })),
+    });
+    await evaluate('document.querySelector(".tile[aria-pressed=true]").focus()');
+    await call("Input.dispatchKeyEvent", { type: "keyDown", key: "ArrowRight", code: "ArrowRight", windowsVirtualKeyCode: 39 });
+    await call("Input.dispatchKeyEvent", { type: "keyUp", key: "ArrowRight", code: "ArrowRight", windowsVirtualKeyCode: 39 });
+    assert.equal(await evaluate('document.activeElement.dataset.case'), "8:0.01");
 
     const precision = await evaluate(`(() => {
       const choose = (id, value) => {

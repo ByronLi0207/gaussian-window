@@ -49,6 +49,7 @@ _FONT_DIRS = [
     "/Library/Fonts",
     "C:/Windows/Fonts",
     "/usr/share/fonts/truetype/liberation",
+    "/usr/share/fonts/truetype/liberation2",
     "/usr/share/fonts/truetype/msttcorefonts",
 ]
 _FONT_FILES = [
@@ -175,7 +176,10 @@ def finish(fig, note, source, credit, path, *, footer_size=8.6):
         pos = ax.get_position()
         ax.set_position([pos.x0 + overflow, pos.y0, pos.width - overflow, pos.height])
     note_lines = note.splitlines()
-    y = 0.092 + 0.026 * len(note_lines)
+    line_fraction = footer_size * u / (72 * fig.get_figheight())
+    footer_step = max(0.026, 1.2 * line_fraction)
+    source_top = max(0.092, 0.052 + 1.25 * line_fraction)
+    y = source_top + footer_step * len(note_lines)
     for index, line in enumerate(note_lines):
         fig.text(
             L["left"],
@@ -186,7 +190,7 @@ def finish(fig, note, source, credit, path, *, footer_size=8.6):
             family=SANS,
             va="top",
         )
-        y -= 0.026
+        y -= footer_step
     fig.text(
         L["left"],
         y,

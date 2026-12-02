@@ -31,7 +31,7 @@ Open [`docs/index.html`](docs/index.html) from the checkout to use the interacti
 
 ### Batch inputs and explicit widths
 
-The functions accept broadcastable real inputs and evaluate them in binary64. Both endpoints must be finite and distinct, and the drop from the highest to the lowest log density on each window must be at most one.
+The functions accept broadcastable real inputs and evaluate them in binary64. Both endpoints must be finite and distinct, and the drop from the highest to the lowest log density on each window must be at most one. Inputs with masked values raise `ValueError`.
 
 ```python
 from gaussian_window import window_moments, window_moments_from_width
@@ -53,7 +53,7 @@ print(window.log_mass, window.log_variance)
 | `variance_quadrature_rel_bound`, `variance_quadrature_abs_bound` | Exact-arithmetic truncation bounds evaluated in binary64 |
 | `log_variance_quadrature_rel_bound`, `log_variance_quadrature_abs_bound` | Natural logarithms of those bounds |
 
-`rtol` is a positive relative quadrature target at most one. The package selects a common order for a batch. Pass `order=` to study a fixed rule even when it exceeds the requested error budget. Scalar calls return scalar fields, and array calls return fields with the broadcast shape. Unsupported windows raise `ValueError`. For a nonstandard normal, first standardize the endpoints (or anchor and width), then map the conditional mean and variance back with the location and scale. Use the standardized log mass directly.
+`rtol` is a positive relative quadrature target at most one. The package selects a common order for a batch and checks borderline tolerance comparisons using exact binary64 inputs. Pass `order=` to study a fixed rule even when it exceeds the requested error budget. Scalar calls return scalar fields, and array calls return fields with the broadcast shape. Unsupported windows raise `ValueError`. For a nonstandard normal, first standardize the endpoints (or anchor and width), then map the conditional mean and variance back with the location and scale. Use the standardized log mass directly.
 
 ## Numerical method
 
@@ -68,8 +68,8 @@ Here $D(u)$ is the log-density drop from the mode. Positivity and polynomial exa
 ## Validation
 
 - The [matched-input accuracy table](validation/accuracy.csv) records log-mass, mean, and variance differences against a high-precision reference. Cases include nearly symmetric windows crossing zero and explicit widths far smaller than the spacing of the tail anchor. The [bound study](validation/bound_study.csv) varies order where the truncation error can be measured independently of binary64 arithmetic.
-- The [comparison guide](validation/README.md#comparators-and-timing) covers SciPy, R `truncnorm`, the stable truncated Gaussian Torch package, and Apache Commons Statistics. The timing study uses warmed scalar calls and three batch sizes. It compares pointwise and vector-valued adaptive quadrature at comparable observed accuracy and reports the timing and error for each workload.
-- The [statistical checks](validation/README.md#statistical-consequences) examine a hard-truncated Gaussian location likelihood with known scale, and a separate rounded-temperature working likelihood. The former tests how variance error propagates to Wald intervals. The latter checks whether the fit changes on ordinary public rounding bins.
+- The [comparison guide](validation/README.md#comparators-and-timing) covers SciPy, R `truncnorm`, the stable truncated Gaussian Torch package, and Apache Commons Statistics. The timing study uses warmed scalar calls and three batch sizes. It compares pointwise and vector-valued adaptive quadrature, fixed Gauss–Legendre, and a fixed density series. Reports list the observed errors, output fields, and timings for each workload.
+- The [statistical checks](validation/README.md#statistical-consequences) examine a hard-truncated Gaussian location likelihood with known scale, and a separate rounded-temperature working likelihood. These examples check how variance error propagates to Wald intervals and how a scaled adaptive fallback handles a selection band in public rounded records.
 
 ## Limitations
 

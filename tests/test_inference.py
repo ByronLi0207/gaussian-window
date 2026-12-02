@@ -78,3 +78,47 @@ def test_all_repetitions_wilson_interval_ends_at_one_for_full_coverage() -> None
     result = inference.coverage_metrics(successes=600, available=600, replicates=600)
     assert result["coverage_over_all_mc95_upper"] == 1.0
     assert result["coverage_mc95_upper"] == 1.0
+
+
+def test_finite_positive_and_support_counts_are_separate() -> None:
+    finite, positive, possible = inference.variance_status(
+        np.array([np.nan, np.inf, -0.1, 0, 0.1, 0.3]), np.ones(6)
+    )
+    assert finite.sum() == 4
+    assert positive.sum() == 2
+    assert possible.sum() == 1
+
+
+def test_adaptive_policy_preserves_package_results_and_handles_outside_scope() -> None:
+    lower = np.array([0.0, 150.0])
+    upper = lower + 0.01
+    package = np.array([inference.window_moments(lower[0], upper[0]).variance, np.nan])
+    policy = inference.fill_outside_scope(lower, upper, package, np.array([True, False]))
+
+    assert policy[0] == package[0]
+    assert policy[1] == pytest.approx(
+        inference.high_precision_variance(lower[1], upper[1]), rel=2e-13
+    )
+
+
+def test_weather_reference_solves_the_score_before_rounding() -> None:
+    reference, package, scipy = inference.weather_fit()
+    assert reference["method"] == "mp_reference"
+    assert reference["reference_decimal_digits"] >= 80
+    assert float(reference["reference_score_residual_abs"]) < 1e-60
+    assert abs(reference["location_hat_c"] - 3.834770888983893) < 4e-15
+    assert reference["old_endpoint_rounded_reference_location_error_c"] > 2e-14
+    assert max(package["location_abs_error_vs_mp"], scipy["location_abs_error_vs_mp"]) < 1e-12
+
+
+def test_selected_temperature_likelihood_exercises_adaptive_fallback() -> None:
+    reference, policy, scipy = inference.weather_fit(selected=True)
+    assert reference["observations"] == 20
+    assert reference["selection_lower_c"] == -0.25
+    assert reference["selection_upper_c"] == 0.25
+    assert policy["selection_used_fallback_at_fit"] is True
+    assert policy["selection_log_density_drop_at_fit"] > 1
+    assert abs(reference["selected_local_slope_hat"]) > 1
+    assert 0 < reference["selected_local_slope_se"] < 1
+    assert abs(policy["location_hat_c"] - reference["location_hat_c"]) < 1e-9
+    assert abs(scipy["location_hat_c"] - reference["location_hat_c"]) < 1e-8

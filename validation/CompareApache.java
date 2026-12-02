@@ -33,7 +33,11 @@ public final class CompareApache {
         sink = total;
     }
 
-    static double[] measure(Window[] batch, int repeat, int iterations, int warmup) {
+    static double[] measure(Window[] batch, int repeat) {
+        // Warm and time a comparable number of underlying window evaluations
+        // for every workload so small batch-call counts do not dominate JIT warmup.
+        int warmup = (500_000 + batch.length - 1) / batch.length;
+        int iterations = (60_000 + batch.length - 1) / batch.length;
         for (var attempt = 0; attempt < warmup; attempt++) {
             evaluateBatch(batch);
         }
@@ -69,8 +73,8 @@ public final class CompareApache {
             }
         } else if (args[0].equals("--benchmark")) {
             var repeat = Integer.parseInt(args[1]);
-            var scalar = measure(new Window[] {windows.getFirst()}, repeat, 10_000, 15_000);
-            var batch = measure(windows.toArray(Window[]::new), repeat, 30, 30);
+            var scalar = measure(new Window[] {windows.getFirst()}, repeat);
+            var batch = measure(windows.toArray(Window[]::new), repeat);
             System.out.println("scalar_ns,batch_ns");
             for (var index = 0; index < repeat; index++) {
                 System.out.println(scalar[index] + "," + batch[index]);

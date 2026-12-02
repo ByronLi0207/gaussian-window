@@ -18,6 +18,7 @@ from baselines import (
     apache_available,
     apache_command,
     apache_moments,
+    fixed_series_moments,
     r_available,
     r_moments,
     run_external,
@@ -31,12 +32,32 @@ from setup_native import HERE
 from gaussian_window import window_moments
 
 SAMPLES = 7
-BATCH_SIZES = (16, 128, 1024)
+GRID_SIZE = 81
+BATCH_SIZES = (GRID_SIZE, 4 * GRID_SIZE, 16 * GRID_SIZE)
+EMPIRICAL_TARGETS = {
+    "max_log_mass_abs_error": 1e-10,
+    "max_mean_u_abs_error": 1e-14,
+    "max_variance_u_rel_error": 1e-14,
+}
+FIXED_METHODS = {
+    "fixed_gauss": ("nodes", range(2, 25)),
+    "fixed_series": ("degree", range(2, 33)),
+}
+VECTOR_FIELDS = (
+    "quad_vec_mass_first_status",
+    "quad_vec_mass_first_error_estimate",
+    "quad_vec_mass_first_evaluations",
+    "quad_vec_variance_status",
+    "quad_vec_variance_error_estimate",
+    "quad_vec_variance_evaluations",
+)
 METHOD_OUTPUTS = {
     "package": "log_mass,mean,local_mean,variance,local_variance,log_variance,bounds",
     "scipy": "log_mass,mean,variance",
     "quadpack": "log_mass,local_mean,variance,local_variance",
     "quad_vec": "log_mass,local_mean,variance,local_variance",
+    "fixed_gauss": "log_mass,mean,local_mean,variance,local_variance,log_variance,bounds",
+    "fixed_series": "log_mass,local_mean,local_variance",
     "r": "mean,variance",
     "stable": "log_mass,mean,variance",
     "stable_seq": "mean,variance",
@@ -44,13 +65,17 @@ METHOD_OUTPUTS = {
 }
 
 
-def read_grid():
+def read_accuracy():
     with (HERE / "accuracy.csv").open(newline="", encoding="utf-8") as stream:
-        grid = [row for row in csv.DictReader(stream) if row["grid"] == "yes"]
-    assert len(grid) == 81
-    scalar = next(row for row in grid if float(row["a"]) == 8 and float(row["b"]) == 8.1)
-    batch = [scalar] + [grid[index % len(grid)] for index in range(BATCH_SIZES[-1] - 1)]
-    return scalar, batch
+        return list(csv.DictReader(stream))
+
+
+def read_grid():
+    grid = [row for row in read_accuracy() if row["grid"] == "yes"]
+    assert len(grid) == GRID_SIZE
+    index = next(i for i, row in enumerate(grid) if float(row["a"]) == 8 and float(row["b"]) == 8.1)
+    cycle = [grid[index], *grid[:index], *grid[index + 1 :]]
+    return cycle[0], cycle * (BATCH_SIZES[-1] // GRID_SIZE)
 
 
 def endpoint_arrays(rows):
@@ -102,6 +127,51 @@ def package_quality(rows, result):
     return measured_quality(rows, result.log_mass, result.mean_u, result.variance_u)
 
 
+def meets_empirical_targets(quality):
+    return all(
+        quality[key] is not None and quality[key] <= target
+        for key, target in EMPIRICAL_TARGETS.items()
+    )
+
+
+def fixed_values(method, a, b, resolution):
+    if method == "fixed_gauss":
+        result = window_moments(a, b, order=resolution)
+        return result.log_mass, result.mean_u, result.variance_u
+    return fixed_series_moments(a, b, resolution)
+
+
+def calibrate_fixed_methods():
+    calibration = [
+        row
+        for row in read_accuracy()
+        if row["group"] == "high_drop" and 0 <= float(row["a"]) and float(row["width"]) <= 0.1
+    ]
+    a, b = endpoint_arrays(calibration)
+    chosen = {}
+    records = []
+    for method, (resolution_kind, candidates) in FIXED_METHODS.items():
+        for resolution in candidates:
+            quality = measured_quality(calibration, *fixed_values(method, a, b, resolution))
+            passes = meets_empirical_targets(quality)
+            records.append(
+                {
+                    "method": method,
+                    "resolution_kind": resolution_kind,
+                    "resolution": resolution,
+                    "calibration_windows": len(calibration),
+                    "meets_all_targets": passes,
+                    **quality,
+                }
+            )
+            if passes:
+                chosen[method] = resolution
+                break
+        else:
+            raise ArithmeticError(f"No {method} resolution met the calibration targets")
+    return chosen, records, [row["case_id"] for row in calibration]
+
+
 def quadpack_batch(a, b):
     records = [adaptive_moments(x, y - x) for x, y in zip(a, b, strict=True)]
     return tuple(
@@ -122,7 +192,7 @@ def external_samples(command, a, b, scalar):
     return [float(row[field]) for row in rows], version
 
 
-def timed_workload(rows, scalar, native, strict, stable_moments):
+def timed_workload(rows, scalar, native, strict, stable_moments, fixed_resolutions):
     a, b = endpoint_arrays(rows)
     x, y = (float(a[0]), float(b[0])) if scalar else (a, b)
     width = y - x
@@ -142,9 +212,18 @@ def timed_workload(rows, scalar, native, strict, stable_moments):
     timed["scipy"] = time_endpoint_method(lambda: scipy_values(x, y), 120 if scalar else 3)
     times, outputs = sample(quadpack_values, 120 if scalar else 3)
     timed["quadpack"] = times, measured_quality(rows, *outputs[:3])
+    for method, resolution in fixed_resolutions.items():
+        times, outputs = sample(
+            lambda method=method, resolution=resolution: fixed_values(method, x, y, resolution),
+            120 if scalar else 30,
+        )
+        quality = measured_quality(rows, *outputs)
+        if not meets_empirical_targets(quality):
+            raise ArithmeticError(f"Calibrated {method} did not meet targets on the timed windows")
+        timed[method] = times, quality
     if not scalar:
-        times, outputs = sample(lambda: adaptive_batch_moments(a, b), 15)
-        timed["quad_vec"] = times, measured_quality(rows, *outputs[:3])
+        times, (outputs, diagnostics) = sample(lambda: adaptive_batch_moments(a, b), 15)
+        timed["quad_vec"] = times, {**measured_quality(rows, *outputs[:3]), **diagnostics}
     native_info = {"r": None, "apache": None}
     if stable_moments is not None:
         timed["stable"] = time_endpoint_method(lambda: stable_moments(x, y), 75 if scalar else 20)
@@ -181,12 +260,13 @@ def benchmark(native, strict):
     stable = stable_version = None
     if native and stable_available():
         stable, stable_version = stable_implementation()
+    fixed_resolutions, fixed_calibration, calibration_case_ids = calibrate_fixed_methods()
     results, repetitions = [], []
     orders = {}
     for label, rows in [("scalar", [scalar]), *((f"batch_{n}", batch[:n]) for n in BATCH_SIZES)]:
         count = len(rows)
         timed, native_info, orders[label] = timed_workload(
-            rows, label == "scalar", native, strict, stable
+            rows, label == "scalar", native, strict, stable, fixed_resolutions
         )
         for method, (measured, quality) in timed.items():
             repetitions.extend(
@@ -210,6 +290,9 @@ def benchmark(native, strict):
                     "median_ns_per_window": statistics.median(measured) / count,
                     "q25_ns_per_call": float(np.percentile(measured, 25)),
                     "q75_ns_per_call": float(np.percentile(measured, 75)),
+                    "last_to_first_time_ratio": measured[-1] / measured[0],
+                    "fixed_resolution": fixed_resolutions.get(method),
+                    **dict.fromkeys(VECTOR_FIELDS),
                     **quality,
                 }
             )
@@ -222,13 +305,18 @@ def benchmark(native, strict):
         "timing": "warmed in-process wall-clock time, excluding setup, process startup and I/O",
         "scalar_case_id": scalar["case_id"],
         "batch_window_counts": list(BATCH_SIZES),
-        "largest_batch_case_ids": [row["case_id"] for row in batch],
+        "batch_cycle_case_ids": [row["case_id"] for row in batch[:GRID_SIZE]],
+        "fixed_baseline_empirical_targets": EMPIRICAL_TARGETS,
+        "fixed_baseline_calibration_case_ids": calibration_case_ids,
+        "fixed_baseline_resolutions": fixed_resolutions,
+        "apache_warmup_windows_per_workload_at_least": 500_000,
+        "apache_measured_windows_per_repetition_at_least": 60_000,
         "package_orders": orders,
         "adaptive_epsabs_and_epsrel": ADAPTIVE_TOL,
         "vector_adaptive_error_norm": "max",
         "native": {**native_info, "stable": stable_version},
     }
-    return results, repetitions, metadata
+    return results, repetitions, metadata, fixed_calibration
 
 
 def main():
@@ -237,9 +325,10 @@ def main():
     options.add_argument("--native", action="store_true", help="require native comparisons")
     options.add_argument("--core-only", action="store_true", help="skip native comparisons")
     args = parser.parse_args()
-    rows, repetitions, metadata = benchmark(not args.core_only, args.native)
+    rows, repetitions, metadata, calibration = benchmark(not args.core_only, args.native)
     write_csv("benchmark.csv", rows)
     write_csv("benchmark_repetitions.csv", repetitions)
+    write_csv("fixed_order_calibration.csv", calibration)
     (HERE / "benchmark_metadata.json").write_text(
         json.dumps(metadata, indent=2) + "\n", encoding="utf-8"
     )

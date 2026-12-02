@@ -55,7 +55,19 @@ $$
 |V-V_Q|\le V_Q B_n(M).
 $$
 
-Both denominators are positive for a nondegenerate window. The bound increases with $M$ and decreases with $n$ on the supported domain because $\delta_{n+1}/\delta_n=M/(2n)$. This lets one scan from the smallest admissible order and choose a common order using the largest drop in a batch. The public result exposes the relative and absolute bounds, with natural logarithms for values too small for ordinary representation. The returned numbers evaluate these exact-arithmetic formulas in binary64. They do not bound rounding in the inputs, nodes, elementary functions, or accumulation. The [bound study](../validation/bound_study.csv) separates resolved quadrature error from the binary64 discrepancies by evaluating the quadrature rule itself in high precision.
+Both denominators are positive for a nondegenerate window. The bound increases with $M$ and decreases with $n$ on the supported domain because $\delta_{n+1}/\delta_n=M/(2n)$. This lets one scan from the smallest admissible order and choose a common order using the largest drop in a batch. Near a tolerance boundary, the implementation computes the density drop from the exact represented inputs and encloses its exponential with the positive Taylor series and a geometric upper bound on the tail. The public result exposes the relative and absolute bounds, with natural logarithms for values too small for ordinary representation. The returned numbers evaluate these exact-arithmetic formulas in binary64. They do not bound rounding in the inputs, nodes, elementary functions, or accumulation. The [bound study](../validation/bound_study.csv) separates resolved quadrature error from the binary64 discrepancies by evaluating the quadrature rule itself in high precision.
+
+### Sharper bound using normalizer exactness
+
+For the normalizer $p=1$, the Taylor polynomial through degree $n-1$ in $D$ still lies within Gauss–Legendre exactness. Its two-way ratio factor is $1+\delta_0$, with $\delta_0=\delta M/(2n)$. The factor for each centered square remains $1+\delta$. Combining the two factors and minimizing as above gives
+
+$$
+\frac{|V-V_Q|}{\min(V,V_Q)}
+\le (1+\delta)(1+\delta_0)-1
+= \delta+\delta_0+\delta\delta_0.
+$$
+
+The validation table records this sharper bound alongside the public bound used for order selection. It compares the fixed rule with a 250-digit local adaptive integral and cross-checks that integral against the closed form at the same precision. It verifies that the two references agree far below each reported rule error. In the headline narrow window, this resolves the ten-node error near $1.63\times10^{-106}$. This is an exact-arithmetic quadrature comparison. The binary64 arithmetic error has a distinct scale. [Bound study](../validation/bound_study.csv)
 
 ![Relative variance error and its quadrature bound by quadrature order](../validation/bound_study.png)
 
@@ -67,8 +79,10 @@ The endpoint API converts $a$ and $b$ to binary64 and takes those two represente
 
 An unrepresentable original-scale variance can round to zero even though the log variance and local variance remain useful. A conditional mean can round to an endpoint. At extremely large anchors, even the logarithm of the mass can exceed the finite binary64 range in magnitude and the result is negative infinity. The operating domain is enforced for every interval in a broadcast call.
 
-## Two likelihoods that use the same moments
+## Likelihood curvature for selected and rounded observations
 
 For $X\sim N(\mu,\sigma^2)$, write $v=\operatorname{Var}(X\mid A\le X\le B)$ in the original units. If an exact observation is sampled conditional on falling in a fixed window, the location curvature of the log likelihood is $-v/\sigma^4$ per observation. If the only observation is the event that $X$ fell in a rounding bin, the log likelihood is the log mass and its curvature is $v/\sigma^4-1/\sigma^2$. To see both identities, the derivative of the bin log mass is $(E[X\mid A\le X\le B]-\mu)/\sigma^2$ and the derivative of the conditional mean is $v/\sigma^2$. Subtract the bin log mass from the raw normal log likelihood to obtain the exact-observation curvature. The [inference analysis](../validation/README.md#statistical-consequences) evaluates the two mechanisms separately.
+
+For a rounded observation retained in a contiguous selection band $S$, let $p_j(\mu)$ be the mass of rounding bin $j$ and $p_S(\mu)$ the mass of the selection band. For counts $n_j$ and $N=\sum_jn_j$, the conditional likelihood is $\sum_j n_j\log p_j(\mu)-N\log p_S(\mu)$. Its score is the difference between the count-weighted conditional bin means and $N$ times the conditional band mean, divided by $\sigma^2$. The observed information is $(NV_S-\sum_jn_jV_j)/\sigma^4$. The validation fits this likelihood for a narrow selection band in the rounded data using a common scale. A separate policy calls scaled adaptive integration on any bin or selection band outside the package's density-drop scope. [Selected-bin fit](../validation/weather_selected_fit.csv)
 
 Gauss–Legendre exactness and positivity are standard. Scaling a far-tail interval before integrating its density also has prior art. Here the contribution is the specific variance bound, adaptive order selection, and a reproducible matched-input comparison of the three outputs. [NIST quadrature reference](https://dlmf.nist.gov/3.5#v) · [Truncated normal numerical notes](https://warrenweckesser.github.io/notes/truncnorm.html)

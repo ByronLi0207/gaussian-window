@@ -93,3 +93,79 @@ def test_unreadable_font_uses_available_fallback(monkeypatch):
     result = runpy.run_path(str(VALIDATION_DIR / "figure_style.py"))
     assert result["SANS"] == "DejaVu Sans"
     assert result["SERIF"] == "DejaVu Serif"
+
+
+def test_headline_bound_study_resolves_tenth_order_error():
+    from accuracy import bound_study
+
+    target = next(
+        row for row in bound_study() if row["case_id"] == "headline-narrow" and row["order"] == 10
+    )
+    case = Case.endpoints("test", "test", 40.0, 40.000001)
+    with mp.workdps(270):
+        expected = float(abs(mp_quadrature(case, order=10)[2] / reference(case)[2] - 1))
+    assert 1e-107 < expected < 1e-105
+    assert target["high_precision_rule_relative_error"] == pytest.approx(expected, rel=1e-10, abs=0)
+
+
+def test_benchmark_batch_sizes_preserve_identical_fixture_mix():
+    from collections import Counter
+
+    from benchmark import BATCH_SIZES
+
+    _, rows = read_grid()
+    fixture_count = 81
+    counts = Counter(row["case_id"] for row in rows[:fixture_count])
+    assert len(counts) == fixture_count
+    for size in BATCH_SIZES:
+        assert size % fixture_count == 0
+        assert Counter(row["case_id"] for row in rows[:size]) == {
+            label: size // fixture_count for label in counts
+        }
+
+
+def test_vector_quadrature_reports_both_solver_statuses(monkeypatch):
+    from types import SimpleNamespace
+
+    import baselines
+
+    quad = baselines.quad_vec
+    calls = []
+
+    def integration(function, a, b, *, full_output=False, **options):
+        value, error = quad(function, a, b, **options)
+        calls.append(full_output)
+        if not full_output:
+            return value, error
+        return value, error, SimpleNamespace(status=2, neval=21)
+
+    monkeypatch.setattr(baselines, "quad_vec", integration)
+    values, diagnostics = baselines.adaptive_batch_moments(np.array([0.0]), np.array([0.1]))
+    assert len(values) == 4
+    assert calls == [True, True]
+    assert diagnostics["quad_vec_mass_first_status"] == diagnostics["quad_vec_variance_status"] == 2
+    assert diagnostics["quad_vec_mass_first_evaluations"] == 21
+    assert diagnostics["quad_vec_variance_error_estimate"] > 0
+
+
+def test_fixed_methods_calibrate_off_grid_then_meet_same_timed_targets():
+    from benchmark import (
+        calibrate_fixed_methods,
+        fixed_values,
+        measured_quality,
+        meets_empirical_targets,
+    )
+
+    choices, calibration, calibration_ids = calibrate_fixed_methods()
+    _, repeated = read_grid()
+    grid = repeated[:81]
+    assert set(calibration_ids).isdisjoint(row["case_id"] for row in grid)
+    a, b = endpoint_arrays(grid)
+    for method, resolution in choices.items():
+        tested = [record for record in calibration if record["method"] == method]
+        assert tested[-1]["resolution"] == resolution
+        assert tested[-1]["meets_all_targets"]
+        assert all(not record["meets_all_targets"] for record in tested[:-1])
+        assert meets_empirical_targets(
+            measured_quality(grid, *fixed_values(method, a, b, resolution))
+        )

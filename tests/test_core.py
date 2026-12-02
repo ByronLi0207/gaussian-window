@@ -225,6 +225,62 @@ def test_numeric_zero_dimensional_tolerance_is_accepted() -> None:
     assert window_moments(0, 1, rtol=np.array(1e-8)).order == window_moments(0, 1, rtol=1e-8).order
 
 
+@pytest.mark.parametrize(
+    "tol,order",
+    [(3.3502436023257945e-12, 9), (3.3502436023258006e-12, 9), (3.350243602325801e-12, 8)],
+)
+def test_adaptive_order_compares_exact_bound_near_rounded_tolerance(tol: float, order: int) -> None:
+    # The exact order-eight bound at d=1/8 is 3.35024360232580097678...e-12.
+    assert window_moments(0.0, 0.5, rtol=tol).order == order
+    assert window_moments_from_width(0.0, 0.5, rtol=tol).order == order
+    assert window_moments([0.0, 0.0], [0.1, 0.5], rtol=tol).order == order
+
+
+def test_adaptive_order_compares_unrounded_subnormal_bound() -> None:
+    smallest = math.ulp(0.0)
+    upper = 2.0**-537  # 2*d is exactly the smallest subnormal, but B_2 > 2*d.
+    assert window_moments(0.0, upper, rtol=smallest).order == 3
+    assert window_moments(0.0, upper, rtol=2 * smallest).order == 2
+
+
+def test_reported_bound_respects_exactly_verified_tolerance() -> None:
+    tol = 0.008872314962568708  # Least binary64 value above the exact order-three bound.
+    adaptive = window_moments(0.0, 0.5, rtol=tol)
+    assert adaptive.order == 3
+    assert adaptive.variance_quadrature_rel_bound <= tol
+    assert adaptive.log_variance_quadrature_rel_bound <= math.log(tol)
+    assert adaptive.variance_quadrature_abs_bound == pytest.approx(
+        adaptive.variance * adaptive.variance_quadrature_rel_bound, rel=1e-14, abs=0
+    )
+
+
+@pytest.mark.parametrize("anchor_multiple", [0, 1, 3])
+def test_smallest_width_means_round_toward_mode_and_reflect(anchor_multiple: int) -> None:
+    width = math.ulp(0.0)
+    a = anchor_multiple * width
+    b = a + width
+    for right, left in (
+        (window_moments(a, b), window_moments(-b, -a)),
+        (window_moments_from_width(a, width), window_moments_from_width(-b, width)),
+    ):
+        assert right.mean == a
+        assert left.mean == -a
+        assert math.copysign(1, left.mean) == -1
+
+
+def test_smallest_width_can_leave_negative_anchor_unchanged() -> None:
+    a = math.nextafter(-float.fromhex("0x1.0p-1021"), -math.inf)
+    width = math.ulp(0.0)
+    assert a + width != a  # The rounded upper endpoint lies two subnormals away.
+    assert window_moments_from_width(a, width).mean == a
+
+
+def test_smallest_positive_window_rounds_to_positive_zero() -> None:
+    width = math.ulp(0.0)
+    assert math.copysign(1, window_moments(-0.0, width).mean) == 1
+    assert math.copysign(1, window_moments_from_width(-0.0, width).mean) == 1
+
+
 def test_tolerance_below_supported_order_and_explicit_override() -> None:
     tolerance = math.ulp(0.0)
     with pytest.raises(ValueError, match="rtol cannot be reached"):
@@ -282,3 +338,43 @@ def test_real_scalars_in_object_arrays_are_accepted() -> None:
     np.testing.assert_array_equal(
         window_moments(0.0, endpoints).mean, window_moments(0.0, [0.5, 0.6]).mean
     )
+
+
+def test_masked_entries_are_rejected_before_binary64_conversion() -> None:
+    lower = np.ma.array([0.0, 0.2], mask=[True, False])
+    with pytest.raises(ValueError, match="masked"):
+        window_moments(lower, 0.5)
+    with pytest.raises(ValueError, match="masked"):
+        window_moments_from_width(0.0, lower)
+    with pytest.raises(ValueError, match="masked"):
+        window_moments(0.0, np.ma.masked)
+
+
+def test_masked_parameters_are_rejected() -> None:
+    with pytest.raises(ValueError, match="rtol"):
+        window_moments(0.0, 0.5, rtol=np.ma.array(1e-12, mask=True))
+    with pytest.raises(ValueError, match="order"):
+        window_moments(0.0, 0.5, order=np.ma.array(8, mask=True))
+
+
+def test_arrays_with_false_masks_preserve_their_values() -> None:
+    lower = np.ma.array([0.0, 0.2], mask=[False, False])
+    np.testing.assert_array_equal(
+        window_moments(lower, 0.5).mean, window_moments(lower.data, 0.5).mean
+    )
+
+
+def test_nested_object_arrays_cannot_hide_complex_scalars() -> None:
+    boxed = np.empty(1, dtype=object)
+    boxed[0] = np.array(np.complex128(0.5 + 2j), dtype=object)
+    with pytest.raises(ValueError, match="b must be real"):
+        window_moments(0.0, boxed)
+
+
+def test_nested_array_structures_cannot_hide_masks() -> None:
+    boxed = np.empty(1, dtype=object)
+    boxed[0] = np.ma.array(0.5, mask=True)
+    with pytest.raises(ValueError, match="masked"):
+        window_moments(0.0, boxed)
+    with pytest.raises(ValueError, match="masked"):
+        window_moments(0.0, [np.ma.array([0.5, 0.6], mask=[False, True])])

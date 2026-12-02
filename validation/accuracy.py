@@ -26,6 +26,7 @@ from setup_native import HERE
 from gaussian_window import window_moments, window_moments_from_width
 
 REFERENCE_DPS = 110
+BOUND_STUDY_DPS = 250
 REFERENCE_EXPORT_DIGITS = 80
 ANCHORS = (0, 1, 5, 8, 20, 40, 100, 1000)
 WIDTHS = tuple(10.0**exponent for exponent in range(-1, -12, -1))
@@ -401,6 +402,14 @@ def accuracy_rows(cases, native, strict):
     return rows, provenance
 
 
+def refined_variance_bound(drop, order):
+    """Exact-arithmetic ratio bound using the spare degree for the normalizer."""
+    half_drop = drop / 2
+    delta_moment = 2 * mp.exp(drop) * half_drop ** (order - 1) / mp.factorial(order - 1)
+    delta_normalizer = delta_moment * half_drop / order
+    return delta_moment + delta_normalizer + delta_moment * delta_normalizer
+
+
 def bound_study():
     cases = [
         Case.endpoints("quadratic-near-limit", "bound", 0, math.sqrt(2.0) * (1 - 1e-12)),
@@ -411,34 +420,48 @@ def bound_study():
         Case.endpoints("headline-narrow", "bound", 40, 40.000001),
     ]
     rows = []
-    for case in cases:
-        ref = reference(case)
-        true_var = ref[2]
-        for order in (2, 3, 4, 6, 8, 10, 12, 14, 16):
-            result = case.moments(order=order)
-            mp_fixed = mp_quadrature(case, order=order)[2]
-            exact_rule_error = float(abs(mp_fixed / true_var - 1))
-            rel_bound = float(result.variance_quadrature_rel_bound)
-            if math.isfinite(rel_bound):
-                assert exact_rule_error <= rel_bound
-            rows.append(
-                {
-                    "case_id": case.case_id,
-                    "a": case.a,
-                    "b": case.b,
-                    "order": order,
-                    "drop": float(result.log_density_drop),
-                    "package_relative_bound": rel_bound,
-                    "package_absolute_bound": float(result.variance_quadrature_abs_bound),
-                    "high_precision_rule_relative_error": exact_rule_error,
-                    "binary64_relative_error_total": error_relative(
-                        float(result.variance_u), true_var
-                    ),
-                    "binary64_vs_high_precision_rule_relative_error": error_relative(
-                        float(result.variance_u), mp_fixed
-                    ),
-                }
-            )
+    with mp.workdps(BOUND_STUDY_DPS):
+        for case in cases:
+            a, b, _width, mode = mp_input(case)
+            drop = (max(a * a, b * b) - mode * mode) / 2
+            # The adaptive local integral and the closed form carry unrelated
+            # cancellation. Their agreement must resolve the error being reported.
+            true_var = mp_quadrature(case)[2]
+            oracle_gap = abs(reference(case)[2] / true_var - 1)
+            for order in (2, 3, 4, 6, 8, 10, 12, 14, 16):
+                result = case.moments(order=order)
+                mp_fixed = mp_quadrature(case, order=order)[2]
+                exact_rule_error = abs(mp_fixed / true_var - 1)
+                if exact_rule_error <= 100 * max(oracle_gap, mp.eps):
+                    raise ArithmeticError(
+                        f"Reference precision does not resolve {case.case_id}, order {order}"
+                    )
+                rel_bound = float(result.variance_quadrature_rel_bound)
+                refined = refined_variance_bound(drop, order)
+                assert abs(mp_fixed - true_var) / min(mp_fixed, true_var) <= refined
+                if math.isfinite(rel_bound):
+                    assert refined <= rel_bound
+                rows.append(
+                    {
+                        "case_id": case.case_id,
+                        "a": case.a,
+                        "b": case.b,
+                        "order": order,
+                        "drop": float(result.log_density_drop),
+                        "package_relative_bound": rel_bound,
+                        "package_absolute_bound": float(result.variance_quadrature_abs_bound),
+                        "refined_relative_bound": float(refined),
+                        "reference_decimal_digits": BOUND_STUDY_DPS,
+                        "reference_relative_crosscheck_gap": float(oracle_gap),
+                        "high_precision_rule_relative_error": float(exact_rule_error),
+                        "binary64_relative_error_total": error_relative(
+                            float(result.variance_u), true_var
+                        ),
+                        "binary64_vs_high_precision_rule_relative_error": error_relative(
+                            float(result.variance_u), mp_fixed
+                        ),
+                    }
+                )
     return rows
 
 

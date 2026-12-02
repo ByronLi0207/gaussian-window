@@ -2,6 +2,10 @@
 
 ## Unreleased
 
+- Reject masked numeric inputs, preserve reflection at the least representable width, and disambiguate adaptive orders at exact tolerance boundaries.
+- Compare a calibrated fixed density series and fixed Gauss–Legendre rule on composition-matched batches. Record vector quadrature solver statuses and tighten the variance-bound study with a higher-precision reference.
+- Audit inference against high-precision score roots and endpoint perturbations. Separate finite positive variances, support-compatible results, and numerical fallbacks.
+- Clear stale calculator outputs on input changes and fit the interactive grid to narrow viewports.
 - Preserve conditional means for nearly symmetric intervals crossing zero, and reject complex inputs carried in object arrays.
 - Audit benchmarks and browser estimates against high-precision decimal references. Rebuild the browser validation table from the available comparisons.
 - Compare vector-valued adaptive quadrature at multiple batch sizes and extend the coverage study over generating slopes and sample sizes.

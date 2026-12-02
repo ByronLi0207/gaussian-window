@@ -5,6 +5,7 @@
   const { rules, logFactorial, logSqrt2Pi, maxOrder } = globalThis.GaussianWindowRuleData;
   const MIN_NORMAL = 2 ** -1022;
   const ROUNDING_ZONE = 8 * Number.EPSILON;
+  const ORDER_ROUNDING_ZONE = 128 * Number.EPSILON;
   const BOUNDARY_MESSAGE = "Each window must have a log-density drop no greater than 1";
   const bits = new DataView(new ArrayBuffer(8));
 
@@ -23,9 +24,7 @@
     return [significand, field === 0 ? -1074 : field - 1023 - 52];
   }
 
-  // Called only near d = 1. Preserve the exact value of the user's binary64
-  // inputs so a rounded upper endpoint cannot change support classification.
-  function exactBoundaryDrop(a, second, fromWidth) {
+  function exactDensityDrop(a, second, fromWidth) {
     const [aSignificand, aExponent] = binaryParts(a);
     const [secondSignificand, secondExponent] = binaryParts(second);
     const common = Math.min(aExponent, secondExponent, 0);
@@ -38,6 +37,15 @@
     const greatestSquare = lowerSquare > upperSquare ? lowerSquare : upperSquare;
     const numerator = greatestSquare - mode * mode;
     const exponent = 2 * common - 1;
+    if (numerator === 0n) return [0n, 0];
+    const trailing = (numerator & -numerator).toString(2).length - 1;
+    const shift = Math.min(-exponent, trailing);
+    return [numerator >> BigInt(shift), exponent + shift];
+  }
+
+  // Near d = 1 a rounded upper endpoint cannot determine support.
+  function exactBoundaryDrop(a, second, fromWidth) {
+    const [numerator, exponent] = exactDensityDrop(a, second, fromWidth);
     if (numerator > (1n << BigInt(-exponent))) throw new RangeError(BOUNDARY_MESSAGE);
 
     const lost = Math.max(0, numerator.toString(2).length - 53);
@@ -56,7 +64,40 @@
     return logDelta + logAddExp(Math.LN2, logDelta);
   }
 
-  function selectedOrder(drop, logDrop, rtol, fixedOrder) {
+  function exactBoundFits(numerator, exponent, order, rtol) {
+    if (numerator === 0n) return true;
+    const denominator = 1n << BigInt(-exponent);
+    const pow = BigInt(order - 1);
+    let factorial = 1n;
+    for (let i = 2n; i <= pow; i++) factorial *= i;
+    const baseNum = 2n * numerator ** pow;
+    const baseDen = (2n * denominator) ** pow * factorial;
+    const [targetNum, targetExponent] = binaryParts(rtol);
+    const targetDen = 1n << BigInt(-targetExponent);
+    function fits(expNum, expDen) {
+      const num = baseNum * expNum;
+      const den = baseDen * expDen;
+      return num * (2n * den + num) * targetDen <= targetNum * den * den;
+    }
+    let partialNum = 1n;
+    let partialDen = 1n;
+    let termPower = 1n;
+    for (let i = 1n; i <= 128n; i++) {
+      if (!fits(partialNum, partialDen)) return false;
+      termPower *= numerator;
+      // The first omitted term bounds the tail by a geometric series.
+      const tailFactor = i * ((i + 1n) * denominator - numerator);
+      if (fits(partialNum * tailFactor + termPower * (i + 1n), partialDen * tailFactor)) {
+        return true;
+      }
+      const nextFactor = i * denominator;
+      partialNum = partialNum * nextFactor + termPower;
+      partialDen *= nextFactor;
+    }
+    return false;
+  }
+
+  function selectedOrder(drop, logDrop, rtol, fixedOrder, a, second, fromWidth) {
     if (typeof rtol !== "number" || !(rtol > 0 && rtol <= 1)) {
       throw new RangeError("rtol must be a real scalar in (0, 1]");
     }
@@ -64,11 +105,18 @@
       if (!Number.isInteger(fixedOrder) || fixedOrder < 2 || fixedOrder > maxOrder) {
         throw new RangeError(`order must be an integer from 2 to ${maxOrder}`);
       }
-      return fixedOrder;
+      return [fixedOrder, false];
     }
     const target = Math.log(rtol);
+    let exactDrop;
     for (let order = 2; order <= maxOrder; order++) {
-      if (logRelativeBound(drop, logDrop, order) <= target) return order;
+      const estimate = logRelativeBound(drop, logDrop, order);
+      const guard = ORDER_ROUNDING_ZONE * (1 + Math.abs(estimate) + Math.abs(target));
+      if (estimate < target - guard) return [order, false];
+      if (estimate <= target + guard) {
+        exactDrop ??= exactDensityDrop(a, second, fromWidth);
+        if (exactBoundFits(...exactDrop, order, rtol)) return [order, true];
+      }
     }
     throw new RangeError(`rtol cannot be reached with at most ${maxOrder} nodes`);
   }
@@ -124,7 +172,7 @@
         ? 2 * Math.log(radius) - Math.LN2
         : logWidth + logAddExp(Math.log(Math.abs(mode)), logWidth - Math.LN2);
     }
-    const chosen = selectedOrder(drop, logDrop, rtol, order);
+    const [chosen, verifiedTolerance] = selectedOrder(drop, logDrop, rtol, order, a, second, fromWidth);
     const [nodes, weights] = rules[chosen];
     const weight = nodes.map((u, i) => {
       let exponent;
@@ -145,12 +193,17 @@
       const twiceMidpoint = fromWidth ? width + 2 * a : a + b;
       mean = crossingMean(twiceMidpoint, width, nodes, weight, normalizer);
     }
+    if (width === Number.MIN_VALUE) {
+      mean = leftTail && b - a === width ? -Math.abs(b) : a + 0;
+    }
     const varianceU = sum(nodes.map((u, i) => {
       const centered = u - meanU;
       return weight[i] * (centered * centered);
     })) / normalizer;
     const logVariance = 2 * logWidth + Math.log(varianceU);
-    const logRelBound = logRelativeBound(drop, logDrop, chosen);
+    const formulaLogBound = logRelativeBound(drop, logDrop, chosen);
+    const logRelBound = verifiedTolerance ? Math.min(formulaLogBound, Math.log(rtol)) : formulaLogBound;
+    const relBound = Math.exp(logRelBound);
     const logAbsBound = logVariance + logRelBound;
     const anchoredLeft = fromWidth && leftTail;
     const massAnchor = anchoredLeft ? a : mode;
@@ -166,7 +219,7 @@
       log_mass: -(0.5 * massAnchor) * massAnchor + logMassOffset,
       order: chosen,
       log_density_drop: drop,
-      variance_quadrature_rel_bound: Math.exp(logRelBound),
+      variance_quadrature_rel_bound: verifiedTolerance ? Math.min(relBound, rtol) : relBound,
       variance_quadrature_abs_bound: Math.exp(logAbsBound),
       log_variance_quadrature_rel_bound: logRelBound,
       log_variance_quadrature_abs_bound: logAbsBound,

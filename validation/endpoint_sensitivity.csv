@@ -1,0 +1,7 @@
+generated_lower,generated_upper,shift,method,replicates,unchanged_binary_widths,finite_variance_outputs,positive_finite_variance_outputs,support_compatible_variance_outputs,positive_status_changes_vs_original,max_relative_variance_change_among_common_positive,covered_over_all_replicates
+40.0,40.000001,original,gaussian_window,600,600,600,600,600,0,0.0,567
+40.0,40.000001,original,scipy,600,600,600,206,0,0,0.0,0
+40.0,40.000001,one_ulp_down,gaussian_window,600,600,600,600,600,0,4.440892098500626e-16,567
+40.0,40.000001,one_ulp_down,scipy,600,600,600,171,0,291,250.9358097616087,0
+40.0,40.000001,one_ulp_up,gaussian_window,600,600,600,600,600,0,7.771561172376096e-16,567
+40.0,40.000001,one_ulp_up,scipy,600,600,600,168,0,320,121.1427251143802,0

@@ -54,16 +54,12 @@
   const widths = [...new Set(data.rows.map(row => row.nominalWidth))].sort((a, b) => b - a);
   const tiles = new Map();
   const chart = byId("chart");
+  const chartFrame = chart.parentElement;
   const widthInput = byId("window-width");
   const estimateInput = byId("estimate");
   const methodInput = byId("implementation");
   const hasR = data.rows.some(row => row.r.variance !== null);
   methodInput.querySelector('[value="r"]').hidden = !hasR;
-  const axis = { left: 60, right: 898, top: 31, bottom: 268 };
-  const dx = (axis.right - axis.left) / widths.length;
-  const dy = (axis.bottom - axis.top) / anchors.length;
-  const xAt = column => axis.left + (column + .5) * dx;
-  const yAt = row => axis.top + (row + .5) * dy;
   let method = "scipy";
   let metric = "variance";
   let selected = grid.get(keyOf(40, 1e-6));
@@ -204,13 +200,20 @@
     widthInput.setAttribute("aria-valuetext", width);
     byId("width-value").textContent = width;
     byId("width-context").innerHTML = `Nominal width at <var>a</var> = ${selected.a}`;
-    byId("plot-selection").textContent = `Selected window [${selected.a}, ${selected.b}]`;
-    const invalid = metric === "variance"
-      ? " Crosses mark nonfinite or nonpositive variances and values above the squared width divided by four."
-      : "";
-    const unavailable = data.rows.some(row => row[method][metric] === null) ? " A dash marks an unavailable estimate." : "";
+    const selectedPrefix = chart.dataset.compact === "true" ? "" : "Selected window ";
+    byId("plot-selection").textContent = `${selectedPrefix}[${selected.a}, ${selected.b}]`;
     const { thresholdLabel } = metrics[metric];
-    byId("legend").textContent = `Dots mark errors below ${thresholdLabel} and diamonds mark errors at or above it.${invalid}${unavailable} Blank positions are outside the supported domain.`;
+    const marks = [["•", `< ${thresholdLabel}`], ["◆", `≥ ${thresholdLabel}`]];
+    if (metric === "variance") marks.push(["×", "Nonpositive, nonfinite, or above width²/4"]);
+    if (unavailableCount > 0) marks.push(["—", "No finite estimate"]);
+    byId("legend").replaceChildren(...marks.map(([symbol, label]) => {
+      const item = document.createElement("span");
+      const mark = document.createElement("strong");
+      mark.setAttribute("aria-hidden", "true");
+      mark.textContent = symbol;
+      item.append(mark, label);
+      return item;
+    }));
     renderDetails();
   }
 
@@ -265,32 +268,58 @@
     byId("validation-results").append(row);
   }
 
-  chartElement("text", { x: 2, y: 19, class: "axis-label" }, "Lower endpoint");
-  chartElement("text", { id: "plot-selection", x: axis.right, y: 19, class: "figure-annotation", "text-anchor": "end" });
-  for (const [y, anchor] of anchors.entries()) {
-    const position = yAt(y);
-    chartElement("line", { x1: axis.left, x2: axis.right, y1: position, y2: position, class: "gridline" });
-    chartElement("text", { x: axis.left - 10, y: position + 4, class: "tick", "text-anchor": "end" }, String(anchor));
-  }
-  chartElement("line", { x1: axis.left, x2: axis.right, y1: axis.bottom, y2: axis.bottom, class: "baseline" });
-  for (const [x, width] of widths.entries()) {
-    chartElement("text", { x: xAt(x), y: axis.bottom + 18, class: "tick", "text-anchor": "middle" }, widthLabel(width));
-  }
-  chartElement("text", { x: (axis.left + axis.right) / 2, y: 307, class: "axis-label", "text-anchor": "middle" }, "Nominal interval width");
+  function layoutGrid() {
+    const width = chartFrame.clientWidth;
+    if (width === 0 || (tiles.size > 0 && width === chart.viewBox.baseVal.width)) return;
+    const compact = width < 550;
+    const height = compact ? 278 : 314;
+    const axis = {
+      left: compact ? 38 : 60,
+      right: width - (compact ? 5 : 22),
+      top: compact ? 26 : 31,
+      bottom: height - 46,
+    };
+    const dx = (axis.right - axis.left) / widths.length;
+    const dy = (axis.bottom - axis.top) / anchors.length;
+    const xAt = column => axis.left + (column + .5) * dx;
+    const yAt = row => axis.top + (row + .5) * dy;
+    const restoreFocus = chart.contains(document.activeElement);
+    chart.dataset.compact = String(compact);
+    chart.setAttribute("viewBox", `0 0 ${width} ${height}`);
+    chart.replaceChildren();
+    tiles.clear();
 
-  for (const [y, a] of anchors.entries()) {
-    for (const [x, width] of widths.entries()) {
-      const key = keyOf(a, width);
-      const row = grid.get(key);
-      if (!row) continue;
-      const button = chartElement("g", { class: "tile", role: "button", "data-case": key, transform: `translate(${xAt(x)} ${yAt(y)})` });
-      const title = chartElement("title", {}, "", button);
-      chartElement("rect", { x: -dx / 2, y: -dy / 2, width: dx, height: dy, class: "target" }, "", button);
-      chartElement("circle", { r: 10, class: "selection" }, "", button);
-      const marker = chartElement("path", { class: "marker" }, "", button);
-      button.addEventListener("click", () => selectRow(row));
-      button.addEventListener("keydown", event => steer(event, y, x));
-      tiles.set(key, { button, title, marker });
+    chartElement("text", { x: 2, y: 19, class: "axis-label" }, "Lower endpoint");
+    chartElement("text", { id: "plot-selection", x: axis.right, y: 19, class: "figure-annotation", "text-anchor": "end" });
+    for (const [y, anchor] of anchors.entries()) {
+      const position = yAt(y);
+      chartElement("line", { x1: axis.left, x2: axis.right, y1: position, y2: position, class: "gridline" });
+      chartElement("text", { x: axis.left - 6, y: position + 4, class: "tick", "text-anchor": "end" }, String(anchor));
+    }
+    chartElement("line", { x1: axis.left, x2: axis.right, y1: axis.bottom, y2: axis.bottom, class: "baseline" });
+    for (const [x, nominalWidth] of widths.entries()) {
+      chartElement("text", { x: xAt(x), y: axis.bottom + 18, class: "tick", "text-anchor": "middle" }, widthLabel(nominalWidth));
+    }
+    chartElement("text", { x: (axis.left + axis.right) / 2, y: height - 7, class: "axis-label", "text-anchor": "middle" }, "Nominal interval width");
+
+    for (const [y, a] of anchors.entries()) {
+      for (const [x, nominalWidth] of widths.entries()) {
+        const key = keyOf(a, nominalWidth);
+        const row = grid.get(key);
+        if (!row) continue;
+        const button = chartElement("g", { class: "tile", role: "button", "data-case": key, transform: `translate(${xAt(x)} ${yAt(y)})` });
+        const title = chartElement("title", {}, "", button);
+        chartElement("rect", { x: -dx / 2, y: -dy / 2, width: dx, height: dy, class: "target" }, "", button);
+        chartElement("circle", { r: 10, class: "selection" }, "", button);
+        const marker = chartElement("path", { class: "marker" }, "", button);
+        button.addEventListener("click", () => selectRow(row, true));
+        button.addEventListener("keydown", event => steer(event, y, x));
+        tiles.set(key, { button, title, marker });
+      }
+    }
+    renderGrid();
+    if (restoreFocus) {
+      tiles.get(keyOf(selected.a, selected.nominalWidth)).button.focus({ preventScroll: true });
     }
   }
   estimateInput.addEventListener("change", () => {
@@ -310,7 +339,8 @@
     method = methodInput.value = sloped.r.variance === null ? "scipy" : "r";
     selectRow(sloped, true);
   });
-  renderGrid();
+  layoutGrid();
+  new ResizeObserver(layoutGrid).observe(chartFrame);
 
   function inputNumber(id, message) {
     const text = byId(id).value.trim();
@@ -319,8 +349,21 @@
     return number;
   }
 
+  const reportingFields = byId("calculator-output").querySelectorAll("tbody td[id]");
+  const calculator = byId("calculator-form");
+
+  function clearResults() {
+    for (const field of reportingFields) field.textContent = "—";
+  }
+
+  function invalidateResults() {
+    clearResults();
+    byId("calc-error").textContent = "";
+    byId("calc-status").textContent = "Inputs changed. Calculate moments to update the table.";
+  }
+
   function calculate() {
-    const reportingFields = [...byId("calculator-output").querySelectorAll("tbody td[id]")];
+    byId("calc-status").textContent = "";
     try {
       const a = inputNumber("calc-a", "Enter a finite lower endpoint.");
       const widthMode = byId("calc-mode").value === "width";
@@ -335,7 +378,7 @@
       }
       byId("calc-error").textContent = "";
     } catch (error) {
-      for (const field of reportingFields) field.textContent = "—";
+      clearResults();
       byId("calc-error").textContent = error.message;
     }
   }
@@ -343,9 +386,12 @@
   byId("calc-mode").addEventListener("change", () => {
     const widthMode = byId("calc-mode").value === "width";
     byId("calc-second-label").textContent = widthMode ? "Explicit width" : "Upper endpoint b";
-    byId("calc-error").textContent = "";
+    invalidateResults();
   });
-  byId("calculator-form").addEventListener("submit", event => {
+  for (const input of calculator.querySelectorAll("input")) {
+    input.addEventListener("input", invalidateResults);
+  }
+  calculator.addEventListener("submit", event => {
     event.preventDefault();
     calculate();
   });

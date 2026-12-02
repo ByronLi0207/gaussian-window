@@ -2,6 +2,7 @@
 
 import math
 import operator
+from collections.abc import Iterable
 from dataclasses import dataclass
 from fractions import Fraction
 from functools import lru_cache
@@ -17,6 +18,7 @@ _LOG_SQRT_2PI = math.log(2.0 * math.pi) / 2.0
 _MAX_ORDER = 64
 _F64 = np.finfo(np.float64)
 _BOUNDARY_ROUNDOFF = 8.0 * _F64.eps
+_ORDER_ROUNDOFF = 128.0 * _F64.eps
 
 
 @dataclass(frozen=True, slots=True)
@@ -31,7 +33,9 @@ class WindowMoments:
     the true or the quadrature variance as denominator in exact arithmetic.
     ``variance_quadrature_abs_bound`` is the relative bound multiplied by the
     quadrature variance. The bounds exclude floating-point error and their
-    reported values are computed in binary64. The natural logarithms retain
+    reported values are computed in binary64. Near an adaptive tolerance
+    threshold, an exact comparison can limit rounding of the reported bound
+    to that verified tolerance. The natural logarithms retain
     both bounds even when their ordinary values underflow to zero. The
     absolute bound can underflow even if variance and the relative bound
     are representable. ``log_density_drop`` is the maximum log density
@@ -63,21 +67,42 @@ def _rule(order: int) -> tuple[_FloatArray, _FloatArray]:
     return unit_nodes, unit_weights
 
 
+def _validate_array_contents(value: object, name: str) -> None:
+    pending = [value]
+    seen: set[int] = set()
+    children: Iterable[object]
+    while pending:
+        candidate = pending.pop()
+        if isinstance(candidate, np.ndarray):
+            if np.ma.is_masked(candidate):
+                raise ValueError(f"{name} must not contain masked values")
+            if np.iscomplexobj(candidate):
+                raise ValueError(f"{name} must be real")
+            if candidate.dtype.kind != "O":
+                continue
+            children = candidate.flat
+        elif isinstance(candidate, (list, tuple)):
+            children = candidate
+        else:
+            if isinstance(candidate, (complex, np.complexfloating)):
+                # Complex inputs use the same public error as complex arrays.
+                raise ValueError(f"{name} must be real")  # noqa: TRY004
+            continue
+        if id(candidate) not in seen:
+            seen.add(id(candidate))
+            pending.extend(children)
+
+
 def _array(value: npt.ArrayLike, name: str) -> _FloatArray:
+    # NumPy can silently discard masks while coercing nested sequences.
+    if isinstance(value, (list, tuple, np.ma.MaskedArray)):
+        _validate_array_contents(value, name)
     message = f"{name} must be convertible to a real binary64 array"
     try:
         array = np.asarray(value)
     except (TypeError, ValueError, OverflowError) as exc:
         raise ValueError(message) from exc
-    if np.iscomplexobj(array) or (
-        array.dtype.kind == "O"
-        and any(
-            isinstance(item, (complex, np.complexfloating))
-            or (isinstance(item, np.ndarray) and np.iscomplexobj(item))
-            for item in array.flat
-        )
-    ):
-        raise ValueError(f"{name} must be real")
+    _validate_array_contents(array, name)
     try:
         return np.asarray(array, dtype=np.float64)
     except (TypeError, ValueError, OverflowError) as exc:
@@ -121,8 +146,36 @@ def _log_relative_bound(drop: _Value, log_drop: _Value, order: int) -> _FloatArr
     return log_delta + np.logaddexp(_LOG_2, log_delta)
 
 
-def _select_order(drop: _FloatArray, log_drop: _FloatArray, rtol: float, order: int | None) -> int:
+def _exact_bound_fits(drop: Fraction, order: int, tolerance: Fraction) -> bool:
+    """Compare the analytical bound with a rational enclosure of exp(drop)."""
+    power = order - 1
+    base = 2 * (drop / 2) ** power / math.factorial(power)
+    partial = term = Fraction(1)
+    for index in range(1, 129):
+        lower_delta = base * partial
+        if lower_delta * (2 + lower_delta) > tolerance:
+            return False
+        term *= drop / index
+        # After the first omitted term, successive ratios are at most d/(index+1).
+        upper_delta = base * (partial + term / (1 - drop / (index + 1)))
+        if upper_delta * (2 + upper_delta) <= tolerance:
+            return True
+        partial += term
+    return False  # An unresolved comparison cannot certify that this order fits.
+
+
+def _select_order(
+    drop: _FloatArray,
+    log_drop: _FloatArray,
+    rtol: float,
+    order: int | None,
+    a: _FloatArray,
+    second: _FloatArray,
+    from_width: bool,
+) -> tuple[int, bool]:
     message = "rtol must be a real scalar in (0, 1]"
+    if np.ma.is_masked(rtol):
+        raise ValueError(message)
     try:
         tolerance = np.asarray(rtol)
     except (TypeError, ValueError, OverflowError) as exc:
@@ -133,20 +186,35 @@ def _select_order(drop: _FloatArray, log_drop: _FloatArray, rtol: float, order: 
     if not 0.0 < tolerance_f64 <= 1.0:
         raise ValueError(message)
     if order is not None:
+        if np.ma.is_masked(order):
+            raise ValueError(f"order must be an integer from 2 to {_MAX_ORDER}")
         try:
             chosen = operator.index(order)
         except TypeError as exc:
             raise ValueError(f"order must be an integer from 2 to {_MAX_ORDER}") from exc
         if isinstance(order, (bool, np.bool_)) or not 2 <= chosen <= _MAX_ORDER:
             raise ValueError(f"order must be an integer from 2 to {_MAX_ORDER}")
-        return chosen
+        return chosen, False
 
     log_target = math.log(tolerance_f64)
     max_drop = float(np.max(drop, initial=0))
     max_log_drop = float(np.max(log_drop, initial=-math.inf))
+    if drop.size == 0:
+        return 2, False
+    exact_drop = None
     for chosen in range(2, _MAX_ORDER + 1):
-        if _log_relative_bound(max_drop, max_log_drop, chosen) <= log_target:
-            return chosen
+        estimate = float(_log_relative_bound(max_drop, max_log_drop, chosen))
+        guard = _ORDER_ROUNDOFF * (1 + abs(estimate) + abs(log_target))
+        if estimate < log_target - guard:
+            return chosen, False
+        if estimate <= log_target + guard:
+            if exact_drop is None:
+                exact_drop = max(
+                    _exact_density_drop(float(left), float(right), from_width)
+                    for left, right in zip(a.flat, second.flat, strict=True)
+                )
+            if _exact_bound_fits(exact_drop, chosen, Fraction(tolerance_f64)):
+                return chosen, True
     raise ValueError(f"rtol cannot be reached with at most {_MAX_ORDER} nodes")
 
 
@@ -200,7 +268,7 @@ def _evaluate(
             log_width + np.logaddexp(np.log(np.abs(mode)), log_width - _LOG_2),
         )
         log_drop = np.where(drop < _F64.tiny, fallback, log_drop)
-    chosen = _select_order(drop, log_drop, rtol, order)
+    chosen, verified_tolerance = _select_order(drop, log_drop, rtol, order, a, second, from_width)
     nodes, weights = _rule(chosen)
 
     # For one-sided windows, use h*|mode| before multiplying by a node.
@@ -223,11 +291,26 @@ def _evaluate(
         mean[crossing] = _crossing_mean(
             twice_midpoint, length, nodes, weight[crossing], normalizer[crossing]
         )
+    least_width = width == _F64.smallest_subnormal
+    if np.any(least_width):
+        # A one-step window's mean lies on the mode's side of its exact
+        # midpoint. An anchored window whose next float is farther away
+        # rounds to a, even when rounding a + width would pick that float.
+        a_small, b_small = a[least_width], b[least_width]
+        adjacent_left = left_tail[least_width] & (b_small - a_small == _F64.smallest_subnormal)
+        mean[least_width] = np.where(adjacent_left, -np.abs(b_small), a_small + 0.0)
     centered = nodes - mean_u[..., None]
     variance_u = np.sum(weight * centered**2, axis=-1) / normalizer
 
     log_variance = 2.0 * log_width + np.log(variance_u)
     log_rel_bound = _log_relative_bound(drop, log_drop, chosen)
+    if verified_tolerance:
+        # Here the exact analytical bound is at most rtol, even if evaluating
+        # its binary64 approximation would round to a larger value.
+        log_rel_bound = np.minimum(log_rel_bound, math.log(float(rtol)))
+    rel_bound = np.exp(log_rel_bound)
+    if verified_tolerance:
+        rel_bound = np.minimum(rel_bound, float(rtol))
     log_abs_bound = log_variance + log_rel_bound
     log_mass_offset = log_width + np.log(normalizer) - _LOG_SQRT_2PI
     if from_width and np.any(left_tail):
@@ -245,7 +328,7 @@ def _evaluate(
         log_mass=_value(-(0.5 * mode) * mode + log_mass_offset),
         order=chosen,
         log_density_drop=_value(drop),
-        variance_quadrature_rel_bound=_value(np.exp(log_rel_bound)),
+        variance_quadrature_rel_bound=_value(rel_bound),
         variance_quadrature_abs_bound=_value(np.exp(log_abs_bound)),
         log_variance_quadrature_rel_bound=_value(log_rel_bound),
         log_variance_quadrature_abs_bound=_value(log_abs_bound),

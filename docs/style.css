@@ -8,10 +8,13 @@ html { scroll-padding-top: 12px; }
 .controls label { white-space: nowrap; }
 .controls input[type="range"] { width: clamp(78px, 14vw, 158px); }
 .controls output { min-width: 2.5em; }
-.chart-scroll, .table-scroll { overflow-x: auto; }
-#chart { display: block; min-width: 550px; overflow: visible; }
+.table-scroll { overflow-x: auto; }
+#chart { display: block; width: 100%; height: auto; }
 #chart .axis-label { font-size: 13px; }
 #chart .tick { font-size: 13px; }
+#chart[data-compact="true"] .tick { font-size: 11.5px; }
+#chart[data-compact="true"] .axis-label,
+#chart[data-compact="true"] .figure-annotation { font-size: 12px; }
 #chart .gridline { stroke: #e6e6e6; stroke-width: 1; }
 #chart .baseline { stroke: #8d8d8d; stroke-width: 1; }
 #chart .tile { cursor: pointer; outline: none; }
@@ -29,7 +32,9 @@ html { scroll-padding-top: 12px; }
 #chart .tile:focus-visible .selection,
 #chart .tile:hover .selection { stroke: currentColor; }
 #chart .figure-annotation { fill: var(--data); font-weight: 600; font-size: 13px; }
-#legend { white-space: normal; }
+.plot-key { display: flex; flex-wrap: wrap; gap: 2px 16px; margin: 4px 0 6px; font-size: 14px; }
+.plot-key span { display: inline-flex; align-items: baseline; gap: 5px; }
+.plot-key strong { display: inline-block; min-width: 12px; text-align: center; }
 .figure-source, .figure-credit { display: block; }
 .figure-credit { font-weight: 600; }
 .window-details { margin: 11px 0 1px; font-size: 14px; color: var(--ink); }
@@ -49,10 +54,14 @@ section th, section td { padding-right: 10px; }
 .calc-fields input { display: block; width: 100%; }
 .form-error { margin: 6px 0; color: #333; }
 .form-error:empty { display: none; }
+.calc-status { margin: 0 0 8px; color: var(--muted); font-size: 15px; }
+.calc-status:empty { display: none; }
 @media (max-width: 600px) {
   .topbar div { column-gap: 11px; }
   .topbar .name { flex-basis: 100%; }
   .controls { column-gap: 14px; }
+  .controls .width-control { display: grid; grid-template-columns: max-content minmax(50px, 1fr) max-content; width: 100%; gap: 8px; }
+  .controls .width-control input { width: 100%; min-width: 0; margin: 0; }
   .calc-fields { grid-template-columns: 1fr; }
   .equations { margin-left: 4px; }
 }

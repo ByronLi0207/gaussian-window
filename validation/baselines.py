@@ -74,11 +74,45 @@ def adaptive_batch_moments(a, b):
         values = density(u)
         return np.stack((values, u * values))
 
-    normalizer, first = quad_vec(mass_and_first, 0, 1, **options)[0]
+    (normalizer, first), first_error, first_info = quad_vec(
+        mass_and_first, 0, 1, full_output=True, **options
+    )
     mean_u = first / normalizer
-    variance_u = quad_vec(lambda u: (u - mean_u) ** 2 * density(u), 0, 1, **options)[0] / normalizer
+    centered, variance_error, variance_info = quad_vec(
+        lambda u: (u - mean_u) ** 2 * density(u), 0, 1, full_output=True, **options
+    )
+    variance_u = centered / normalizer
     log_mass = (-0.5 * mode) * mode - LOG_SQRT_2PI + np.log(width) + np.log(normalizer)
-    return log_mass, mean_u, variance_u, (width * variance_u) * width
+    diagnostics = {
+        "quad_vec_mass_first_status": first_info.status,
+        "quad_vec_mass_first_error_estimate": first_error,
+        "quad_vec_mass_first_evaluations": first_info.neval,
+        "quad_vec_variance_status": variance_info.status,
+        "quad_vec_variance_error_estimate": variance_error,
+        "quad_vec_variance_evaluations": variance_info.neval,
+    }
+    return (log_mass, mean_u, variance_u, (width * variance_u) * width), diagnostics
+
+
+def fixed_series_moments(a, b, degree):
+    """Polynomial baseline for the narrow, nonnegative benchmark windows."""
+    width = b - a
+    linear = -a * width
+    quadratic = -(width * width)
+    previous, coefficient = np.zeros_like(width), np.ones_like(width)
+    mass = coefficient.copy()
+    first = 0.5 * coefficient
+    centered_second = coefficient / 12
+    for order in range(1, degree + 1):
+        previous, coefficient = coefficient, (linear * coefficient + quadratic * previous) / order
+        mass += coefficient / (order + 1)
+        first += coefficient / (order + 2)
+        integral = 1 / (order + 3) - 1 / (order + 2) + 0.25 / (order + 1)
+        centered_second += integral * coefficient
+    mean_u = first / mass
+    variance_u = centered_second / mass - (mean_u - 0.5) ** 2
+    log_mass = (-0.5 * a) * a - LOG_SQRT_2PI + np.log(width) + np.log(mass)
+    return log_mass, mean_u, variance_u
 
 
 def scipy_log_mass(a, b):
