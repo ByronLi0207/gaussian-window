@@ -2,6 +2,7 @@
 
 ## Unreleased
 
+- Document that a rebuild rewrites the three machine-dependent timing tables while every other tracked output is reproduced exactly.
 - Reject masked array-provider outputs and time-valued coordinates. Refine natural variance at its least-subnormal rounding boundary.
 - Screen exact batch tolerance comparisons to critical windows and add stable common-anchor log mass ratios.
 - Distinguish the two SciPy moment interfaces. Add uniform and linear-tilt inference controls and compute the selected-weather score in a common local coordinate.
