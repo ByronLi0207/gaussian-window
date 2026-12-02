@@ -19,8 +19,6 @@ def new_figure(
     fig = plt.figure(figsize=(width_px / dpi, height_px / dpi), dpi=dpi, facecolor="white")
     u = width_px / 1600.0  # scale unit
     left, right = 0.07, 0.93
-    # rules at top and bottom, as in the reference charts
-    fig.add_artist(plt.Line2D([left, right], [0.955, 0.955], color=COLORS["ink"], lw=0.8 * u))
     title_lines = textwrap.wrap(title, title_chars, break_long_words=False)
     sub_lines = textwrap.wrap(subtitle, subtitle_chars, break_on_hyphens=False)
     if len(title_lines) > 3 or len(sub_lines) > 2:
@@ -111,9 +109,6 @@ def finish(fig, note, source, credit, path, *, footer_size=10.4):
         color=COLORS["ink"],
         family=SANS,
         va="top",
-    )
-    fig.add_artist(
-        plt.Line2D([L["left"], L["right"]], [0.022, 0.022], color=COLORS["ink"], lw=0.8 * u)
     )
     fig.savefig(path, dpi=fig.dpi, facecolor="white")
     plt.close(fig)
