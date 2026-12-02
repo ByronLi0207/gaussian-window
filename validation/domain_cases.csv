@@ -1,0 +1,8 @@
+case_id,a,b,api,width,exact_log_density_drop,computed_drop,status
+drop-boundary-0x1.6a09e667f3bccp+0,0.0,1.414213562373095,endpoints,1.414213562373095,0.9999999999999998226976814164834553419482,0.9999999999999998,accepted
+drop-boundary-0x1.6a09e667f3bcdp+0,0.0,1.4142135623730951,endpoints,1.4142135623730951,1.000000000000000136716173153238464034425,,rejected
+drop-boundary-0x1.6a09e667f3bcep+0,0.0,1.4142135623730954,endpoints,1.4142135623730954,1.000000000000000450734664889993522030708,,rejected
+equal-endpoints,40.0,40.0,endpoints,0.0,,,rejected
+reversed-endpoints,1.0,0.0,endpoints,-1.0,,,rejected
+nonfinite-endpoints,0.0,inf,endpoints,inf,,,rejected
+zero-width,40.0,40.0,anchor_width,0.0,,,rejected

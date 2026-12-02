@@ -1,0 +1,219 @@
+import math
+from dataclasses import FrozenInstanceError
+
+import numpy as np
+import pytest
+
+from gaussian_window import WindowMoments, window_moments, window_moments_from_width
+
+
+def test_narrow_far_tail_regression() -> None:
+    result = window_moments(40, 40.000001)
+    width = 40.000001 - 40
+
+    assert isinstance(result, WindowMoments)
+    assert isinstance(result.mean_u, float)
+    assert result.mean_u == pytest.approx(0.4999966666666335, abs=3e-15)
+    assert result.variance == pytest.approx(8.3333332905871e-14, rel=3e-14, abs=0)
+    assert result.log_mass == pytest.approx(-814.7344690936271, abs=2e-13)
+    assert result.log_variance == pytest.approx(math.log(result.variance), abs=5e-14)
+    assert 0 < result.variance < width**2 / 4
+    assert 0 < result.variance_quadrature_rel_bound <= 1e-12
+    assert result.variance_quadrature_abs_bound == pytest.approx(
+        result.variance * result.variance_quadrature_rel_bound, rel=4e-14, abs=0
+    )
+    with pytest.raises(FrozenInstanceError):
+        result.order = 99
+
+
+def test_adaptive_order_is_smallest_common_order() -> None:
+    rtol = 1e-10
+    left = np.asarray([0.0, 8.0, 40.0])
+    right = np.asarray([0.1, 8.1, 40.000001])
+    result = window_moments(left, right, rtol=rtol)
+    assert result.order == max(window_moments(a, b, rtol=rtol).order for a, b in zip(left, right))
+    assert np.max(result.variance_quadrature_rel_bound) <= rtol
+    previous = window_moments(left, right, order=result.order - 1)
+    assert np.max(previous.variance_quadrature_rel_bound) > rtol
+
+
+def test_coarse_rule_bounds_visible_truncation_error() -> None:
+    coarse = window_moments(-1.25, 1.25, order=2)
+    fine = window_moments(-1.25, 1.25, order=32)
+
+    assert coarse.mean == fine.mean == 0.0
+    discrepancy = abs(coarse.variance - fine.variance)
+    assert discrepancy > 1e-3
+    assert discrepancy <= coarse.variance_quadrature_abs_bound
+    assert discrepancy / fine.variance <= coarse.variance_quadrature_rel_bound
+
+
+def test_broadcasting_and_left_right_reflection() -> None:
+    a = np.asarray([[0.0], [0.2], [0.3]])
+    b = np.asarray([0.5, 1.0])
+    right = window_moments(a, b, order=14)
+    left = window_moments(-b, -a, order=14)
+
+    assert np.shape(right.variance) == (3, 2)
+    assert np.asarray(right.variance).dtype == np.float64
+    np.testing.assert_allclose(left.mean_u, 1 - np.asarray(right.mean_u), rtol=0, atol=4e-16)
+    np.testing.assert_allclose(right.variance, left.variance, rtol=5e-15, atol=0)
+    np.testing.assert_allclose(right.log_mass, left.log_mass, rtol=0, atol=9e-16)
+
+
+def test_strict_binary_endpoint_density_boundary() -> None:
+    just_outside = math.sqrt(2)
+    just_inside = math.nextafter(just_outside, 0)
+
+    with pytest.raises(ValueError, match="log-density drop"):
+        window_moments(0, just_outside)
+    assert window_moments(0, just_inside).log_density_drop <= 1
+    assert window_moments(-just_inside, just_inside).log_density_drop <= 1
+
+
+def test_adjacent_float_endpoints_keep_positive_variance() -> None:
+    a = 40.0
+    b = math.nextafter(a, math.inf)
+    result = window_moments(a, b)
+    anchored = window_moments_from_width(a, b - a)
+
+    assert result.mean in (a, b)
+    assert result.variance == pytest.approx((b - a) ** 2 / 12, rel=1e-12, abs=0)
+    assert result == anchored
+
+
+@pytest.mark.parametrize("anchor", [40.0, -40.0])
+def test_explicit_width_survives_collapsed_endpoint(anchor: float) -> None:
+    width = 1e-16
+    assert anchor + width == anchor
+    with pytest.raises(ValueError, match="a < b"):
+        window_moments(anchor, anchor + width)
+    result = window_moments_from_width(anchor, width)
+
+    assert result.mean == anchor
+    assert result.variance == pytest.approx(width**2 / 12, rel=2e-14, abs=0)
+    assert 0.0 < result.mean_u < 1.0
+    assert math.isfinite(result.log_mass)
+
+
+def test_underflow_log_outputs_are_preserved() -> None:
+    width = math.ulp(0.0)
+    result = window_moments(0, width)
+
+    assert result.variance == 0.0
+    assert result.log_variance == pytest.approx(2 * math.log(width) - math.log(12), abs=3e-13)
+    assert result.log_mass == pytest.approx(math.log(width) - math.log(2 * math.pi) / 2, abs=2e-13)
+    assert math.isfinite(result.log_variance_quadrature_rel_bound)
+    assert math.isfinite(result.log_variance_quadrature_abs_bound)
+
+
+def test_absolute_bound_can_underflow_without_variance_underflow() -> None:
+    result = window_moments(0.0, 1e-90)
+
+    assert result.variance > 0
+    assert result.variance_quadrature_rel_bound > 0
+    assert result.variance_quadrature_abs_bound == 0.0
+    assert math.isfinite(result.log_variance_quadrature_abs_bound)
+    assert result.log_variance_quadrature_abs_bound == (
+        result.log_variance + result.log_variance_quadrature_rel_bound
+    )
+
+
+@pytest.mark.parametrize(
+    "a,h,collapsed,log_mass,mean_u,variance_u",
+    [
+        (-1e8, 6.7e-9, True, -5000000000000019.0, 0.5554200221003862, 0.08149571935819513),
+        (
+            -9e7,
+            7.599592208862305e-9,
+            False,
+            -4050000000000019.5,
+            0.5565574424338153,
+            0.08141974317903879,
+        ),
+    ],
+)
+def test_explicit_width_negative_tail_mass_uses_unrounded_endpoint(
+    a: float, h: float, collapsed: bool, log_mass: float, mean_u: float, variance_u: float
+) -> None:
+    # References were computed by integrating the anchor-scaled density
+    # on [0, 1] using the exact binary64 inputs in high precision.
+    result = window_moments_from_width(a, h)
+    assert (a + h == a) == collapsed
+    assert result.log_mass == log_mass
+    assert result.mean_u == pytest.approx(mean_u, abs=2e-15)
+    assert result.variance_u == pytest.approx(variance_u, abs=2e-15)
+
+
+def test_large_anchor_tiny_width_avoids_underflow_in_local_density() -> None:
+    result = window_moments_from_width(1e308, 1e-308, order=16)
+    # Density in local coordinates approaches the exponential rate-one density.
+    normalizer = 1 - math.exp(-1)
+    expected_mean = (1 - 2 * math.exp(-1)) / normalizer
+    expected_var = (2 - 5 * math.exp(-1)) / normalizer - expected_mean**2
+
+    assert result.log_density_drop == pytest.approx(1, abs=2e-16)
+    assert result.mean_u == pytest.approx(expected_mean, abs=2e-15)
+    assert result.variance_u == pytest.approx(expected_var, abs=2e-15)
+    assert result.variance == 0.0
+    assert math.isfinite(result.log_variance)
+    assert result.log_mass == -math.inf
+
+
+@pytest.mark.parametrize("a,b", [(0, 0), (2, 1), (0, math.inf), (math.nan, 1)])
+def test_invalid_endpoint_order_or_value(a: float, b: float) -> None:
+    with pytest.raises(ValueError, match="a < b"):
+        window_moments(a, b)
+
+
+@pytest.mark.parametrize("width", [-1.0, 0.0, math.inf, math.nan])
+def test_invalid_width(width: float) -> None:
+    with pytest.raises(ValueError, match="width"):
+        window_moments_from_width(0, width)
+
+
+def test_unsupported_density_span_rejects_whole_batch() -> None:
+    with pytest.raises(ValueError, match="log-density drop"):
+        window_moments(np.array([0.0, 100.0]), np.array([0.1, 100.1]))
+
+
+@pytest.mark.parametrize(
+    "rtol", [0, -1, 1.01, math.nan, math.inf, True, None, 1e-12j, "1e-12", np.array("1e-12")]
+)
+def test_invalid_relative_tolerance(rtol: float) -> None:
+    with pytest.raises(ValueError, match="rtol"):
+        window_moments(0, 1, rtol=rtol)
+
+
+def test_numeric_zero_dimensional_tolerance_is_accepted() -> None:
+    assert window_moments(0, 1, rtol=np.array(1e-8)).order == window_moments(0, 1, rtol=1e-8).order
+
+
+def test_tolerance_below_supported_order_and_explicit_override() -> None:
+    tolerance = math.ulp(0.0)
+    with pytest.raises(ValueError, match="rtol cannot be reached"):
+        window_moments(0.0, 1.4, rtol=tolerance)
+
+    explicit = window_moments(0.0, 1.4, rtol=tolerance, order=2)
+    assert explicit.order == 2
+    assert explicit.variance_quadrature_rel_bound > tolerance
+
+
+@pytest.mark.parametrize("order", [-1, 0, 1, 2.5, 65, True])
+def test_invalid_order(order: int) -> None:
+    with pytest.raises(ValueError, match="order"):
+        window_moments(0, 1, order=order)
+
+
+def test_broadcasting_empty_input() -> None:
+    result = window_moments(np.empty((0, 2)), 1)
+
+    assert result.order == 2
+    assert np.shape(result.variance) == (0, 2)
+
+
+def test_complex_and_incompatible_shapes_are_rejected() -> None:
+    with pytest.raises(ValueError, match="a must be real"):
+        window_moments([1j], 1)
+    with pytest.raises(ValueError, match="shape mismatch"):
+        window_moments(np.zeros(2), np.ones(3))

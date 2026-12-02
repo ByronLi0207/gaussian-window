@@ -1,0 +1,143 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="description" content="Explore where narrow normal intervals break variance estimates, then compute stable moments for your own interval.">
+  <title>Gaussian Window · Narrow normal intervals</title>
+  <link rel="stylesheet" href="style.css">
+  <script defer src="quadrature-rules.js"></script>
+  <script defer src="gaussian-window.js"></script>
+  <script defer src="validation-grid.js"></script>
+  <script defer src="demo.js"></script>
+</head>
+<body>
+  <a class="skip-link" href="#stress-test">Skip to the stress test</a>
+  <header class="masthead shell">
+    <div class="brand"><span class="brand-mark" aria-hidden="true">σ²</span>Gaussian Window</div>
+    <nav aria-label="Page sections">
+      <a href="#stress-test">Stress test</a>
+      <a href="#calculator">Try a window</a>
+      <a href="#method">Method</a>
+    </nav>
+  </header>
+  <main class="shell">
+    <section class="intro" aria-labelledby="title">
+      <div>
+        <h1 id="title">A variance that<br>
+          cannot exist.</h1>
+        <p>Compute the log probability mass, conditional mean, and variance of a narrow normal interval, even deep in the tail.</p>
+      </div>
+      <div class="headline-finding">
+        <div class="headline-count" id="headline-count" aria-label="SciPy failures on the synthetic grid">—</div>
+        <p>SciPy variances were nonpositive, nonfinite, or above the theoretical ceiling on this synthetic stress grid.</p>
+      </div>
+    </section>
+
+    <section class="stress-section" id="stress-test" aria-labelledby="stress-title">
+      <div class="section-head">
+        <h2 id="stress-title">Explore the stress grid</h2>
+        <a class="text-link" href="#calculator">Use your own interval <span aria-hidden="true">↓</span></a>
+      </div>
+      <div class="controls">
+        <div class="control">
+          <span id="metric-label">Estimate</span>
+          <div class="segmented" role="group" aria-labelledby="metric-label">
+            <button type="button" data-metric="variance" aria-pressed="true">Variance</button>
+            <button type="button" data-metric="log_mass" aria-pressed="false">Log mass</button>
+            <button type="button" data-metric="mean_u" aria-pressed="false">Normalized mean</button>
+          </div>
+        </div>
+        <div class="control">
+          <span id="method-label">Implementation</span>
+          <div class="segmented" role="group" aria-labelledby="method-label">
+            <button type="button" data-method="scipy" aria-pressed="true">SciPy</button>
+            <button type="button" data-method="r" aria-pressed="false">R truncnorm</button>
+            <button type="button" data-method="window" aria-pressed="false">Gaussian Window</button>
+          </div>
+        </div>
+      </div>
+
+      <div class="figure">
+        <div class="atlas">
+          <p id="grid-description">Each square is a standard normal window. Select one to compare estimates with the high-precision reference.</p>
+          <div class="chart-scroll">
+            <div id="chart" class="chart" role="group" aria-label="Synthetic stress grid" aria-describedby="grid-description grid-keys"></div>
+          </div>
+          <div class="legend" id="legend" aria-label="Grid legend"></div>
+          <p class="key-instructions" id="grid-keys">Use the arrow keys to move between windows.</p>
+        </div>
+        <aside class="case" id="case" aria-label="Selected stress window" aria-live="polite"></aside>
+      </div>
+      <p class="reference-note">
+        <span>The comparison uses the represented binary64 endpoints. Axis labels show nominal widths.</span>
+        <button type="button" class="inline-button" id="sloped-window">Compare a sloped tail window</button>
+      </p>
+    </section>
+
+    <section class="calculator-section" id="calculator" aria-labelledby="calculator-title">
+      <div class="section-head">
+        <h2 id="calculator-title">Try your own window</h2>
+      </div>
+      <p class="section-description">Enter standard normal coordinates. Use an explicit width when adding it to the lower endpoint would round back to the same number.</p>
+      <div class="calculator-layout">
+        <form id="calculator-form" novalidate>
+          <label for="calc-mode">Specify the window</label>
+          <select id="calc-mode">
+            <option value="endpoints">Lower and upper endpoints</option>
+            <option value="width">Lower endpoint and explicit width</option>
+          </select>
+          <div class="fields">
+            <label for="calc-a">Lower endpoint <var>a</var>
+              <input id="calc-a" type="text" inputmode="decimal" value="40" autocomplete="off" spellcheck="false">
+            </label>
+            <label for="calc-second"><span id="calc-second-label">Upper endpoint <var>b</var></span>
+              <input id="calc-second" type="text" inputmode="decimal" value="40.000001" autocomplete="off" spellcheck="false">
+            </label>
+          </div>
+          <label for="calc-rtol">Relative quadrature tolerance</label>
+          <input id="calc-rtol" type="text" inputmode="decimal" value="1e-12" autocomplete="off" spellcheck="false" aria-describedby="tol-note">
+          <p class="field-note" id="tol-note">Sets the quadrature order. Binary64 rounding adds separate error.</p>
+          <button type="submit" class="calculate">Calculate moments</button>
+          <p id="calc-error" class="form-error" role="alert"></p>
+        </form>
+        <div class="calculator-output" id="calculator-output" aria-live="polite">
+          <dl class="moments">
+            <div><dt>Log interval mass</dt><dd id="calc-log_mass">—</dd></div>
+            <div><dt>Normalized mean</dt><dd id="calc-mean_u">—</dd></div>
+            <div><dt>Conditional mean</dt><dd id="calc-mean">—</dd></div>
+            <div><dt>Conditional variance</dt><dd id="calc-variance">—</dd></div>
+            <div><dt>Normalized variance</dt><dd id="calc-variance_u">—</dd></div>
+            <div><dt>Log conditional variance</dt><dd id="calc-log_variance">—</dd></div>
+          </dl>
+          <dl class="diagnostics">
+            <div><dt>Width used</dt><dd id="calc-width">—</dd></div>
+            <div><dt>Log-density drop <var>d</var></dt><dd id="calc-log_density_drop">—</dd></div>
+            <div><dt>Quadrature nodes</dt><dd id="calc-order">—</dd></div>
+            <div><dt>Relative quadrature error bound</dt><dd id="calc-variance_quadrature_rel_bound">—</dd></div>
+            <div><dt>Absolute variance quadrature error bound</dt><dd id="calc-variance_quadrature_abs_bound">—</dd></div>
+          </dl>
+        </div>
+      </div>
+    </section>
+
+    <section class="method-section" id="method" aria-labelledby="method-title">
+      <h2 id="method-title">How the calculation works</h2>
+      <div class="method-columns">
+        <div>
+          <h3>Center the calculation inside the window</h3>
+          <p>The algorithm maps the window to <var>u</var> ∈ [0, 1] and subtracts the peak log density. Gauss–Legendre weights integrate the scaled density and its centered squared deviations. This avoids subtracting two nearly equal raw moments.</p>
+          <p>The normalized mean tells you where the mean falls inside the window. The log outputs retain information when the unlogged mass or variance falls below binary64 range.</p>
+        </div>
+        <div>
+          <h3>Read the reported bound</h3>
+          <p>The log-density drop <var>d</var> is the peak log density minus the lowest log density in the window. This demo supports finite windows with <var>d</var> ≤ 1. The reported bounds apply to quadrature error in exact arithmetic. Floating-point errors can be larger than those bounds.</p>
+          <p>The browser and Python package use the same quadrature nodes and adaptive rule. The validation checks the browser's numerical outputs against the installed Python package.</p>
+        </div>
+      </div>
+      <button type="button" class="download" id="download-grid">Download stress-grid values (CSV)</button>
+    </section>
+    <noscript><p class="form-error">Enable JavaScript to explore the grid or calculate a window.</p></noscript>
+  </main>
+</body>
+</html>

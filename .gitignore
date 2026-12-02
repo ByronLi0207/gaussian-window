@@ -1,0 +1,13 @@
+.cache/
+.mypy_cache/
+.pytest_cache/
+.ruff_cache/
+.validation-deps/
+.venv/
+.venv-*/
+__pycache__/
+*.egg-info/
+*.py[cod]
+/dist/
+/build/
+.DS_Store

@@ -1,0 +1,260 @@
+"""Evaluate Gaussian window moments by positive quadrature in local coordinates."""
+
+import math
+import operator
+from dataclasses import dataclass
+from fractions import Fraction
+from functools import lru_cache
+
+import numpy as np
+import numpy.typing as npt
+from numpy.polynomial.legendre import leggauss
+
+_FloatArray = npt.NDArray[np.float64]
+_Value = float | _FloatArray
+_LOG_2 = math.log(2.0)
+_LOG_SQRT_2PI = math.log(2.0 * math.pi) / 2.0
+_MAX_ORDER = 64
+_F64 = np.finfo(np.float64)
+_BOUNDARY_ROUNDOFF = 8.0 * _F64.eps
+
+
+@dataclass(frozen=True, slots=True)
+class WindowMoments:
+    """Standard-normal quantities conditional on a finite window.
+
+    Each numeric field is a float for scalar input or an array with the
+    broadcast input shape. ``mean_u`` and ``variance_u`` use the local
+    coordinate ``u = (x - a) / width``. ``order`` is the common node count.
+
+    ``variance_quadrature_rel_bound`` is a relative error bound, with either
+    the true or the quadrature variance as denominator in exact arithmetic.
+    ``variance_quadrature_abs_bound`` is the relative bound multiplied by the
+    quadrature variance. The bounds exclude floating-point error and their
+    reported values are computed in binary64. The natural logarithms retain
+    both bounds even when their ordinary values underflow to zero. The
+    absolute bound can underflow even if variance and the relative bound
+    are representable. ``log_density_drop`` is the maximum log density
+    minus the minimum log density on the window.
+    """
+
+    mean: _Value
+    mean_u: _Value
+    variance: _Value
+    variance_u: _Value
+    log_variance: _Value
+    log_mass: _Value
+    order: int
+    log_density_drop: _Value
+    variance_quadrature_rel_bound: _Value
+    variance_quadrature_abs_bound: _Value
+    log_variance_quadrature_rel_bound: _Value
+    log_variance_quadrature_abs_bound: _Value
+
+
+@lru_cache(maxsize=_MAX_ORDER - 1)
+def _rule(order: int) -> tuple[_FloatArray, _FloatArray]:
+    """Return the binary64 Gauss–Legendre nodes and weights on [0, 1]."""
+    nodes, weights = leggauss(order)
+    unit_nodes = (nodes + 1.0) / 2.0
+    unit_weights = weights / 2.0
+    unit_nodes.flags.writeable = False
+    unit_weights.flags.writeable = False
+    return unit_nodes, unit_weights
+
+
+def _array(value: npt.ArrayLike, name: str) -> _FloatArray:
+    if np.iscomplexobj(value):
+        raise ValueError(f"{name} must be real")
+    try:
+        return np.asarray(value, dtype=np.float64)
+    except (TypeError, ValueError, OverflowError) as exc:
+        raise ValueError(f"{name} must be convertible to a real binary64 array") from exc
+
+
+def _value(array: _FloatArray) -> _Value:
+    return float(array) if array.ndim == 0 else array
+
+
+def _exact_density_drop(a: float, second: float, from_width: bool) -> Fraction:
+    lower = Fraction(a)
+    upper = lower + Fraction(second) if from_width else Fraction(second)
+    mode = max(lower, min(upper, Fraction(0)))
+    return (max(lower * lower, upper * upper) - mode * mode) / 2
+
+
+def _check_density_drop(
+    drop: _FloatArray, a: _FloatArray, second: _FloatArray, from_width: bool
+) -> _FloatArray:
+    message = "Each window must have a log-density drop no greater than 1"
+    if np.any(~np.isfinite(drop) | (drop > 1.0 + _BOUNDARY_ROUNDOFF)):
+        raise ValueError(message)
+
+    # Resolve cases near the domain boundary on the actual binary64 input,
+    # including the unrounded upper endpoint in the width interface.
+    boundary = np.flatnonzero(np.abs(drop - 1.0) <= _BOUNDARY_ROUNDOFF)
+    if boundary.size:
+        drop = np.array(drop, copy=True)
+        for index in boundary:
+            exact = _exact_density_drop(float(a.flat[index]), float(second.flat[index]), from_width)
+            if exact > 1:
+                raise ValueError(message)
+            drop.flat[index] = float(exact)
+    return drop
+
+
+def _log_relative_bound(drop: _Value, log_drop: _Value, order: int) -> _FloatArray:
+    power = order - 1
+    log_delta = _LOG_2 + drop + power * (log_drop - _LOG_2) - math.lgamma(power + 1)
+    return log_delta + np.logaddexp(_LOG_2, log_delta)
+
+
+def _select_order(drop: _FloatArray, log_drop: _FloatArray, rtol: float, order: int | None) -> int:
+    message = "rtol must be a real scalar in (0, 1]"
+    try:
+        tolerance = np.asarray(rtol)
+    except (TypeError, ValueError, OverflowError) as exc:
+        raise ValueError(message) from exc
+    if tolerance.ndim != 0 or tolerance.dtype.kind not in "fiu":
+        raise ValueError(message)
+    tolerance_f64 = float(tolerance)
+    if not 0.0 < tolerance_f64 <= 1.0:
+        raise ValueError(message)
+    if order is not None:
+        try:
+            chosen = operator.index(order)
+        except TypeError as exc:
+            raise ValueError(f"order must be an integer from 2 to {_MAX_ORDER}") from exc
+        if isinstance(order, (bool, np.bool_)) or not 2 <= chosen <= _MAX_ORDER:
+            raise ValueError(f"order must be an integer from 2 to {_MAX_ORDER}")
+        return chosen
+
+    log_target = math.log(tolerance_f64)
+    max_drop = float(np.max(drop, initial=0))
+    max_log_drop = float(np.max(log_drop, initial=-math.inf))
+    for chosen in range(2, _MAX_ORDER + 1):
+        if _log_relative_bound(max_drop, max_log_drop, chosen) <= log_target:
+            return chosen
+    raise ValueError(f"rtol cannot be reached with at most {_MAX_ORDER} nodes")
+
+
+def _evaluate(
+    a: _FloatArray, second: _FloatArray, *, from_width: bool, rtol: float, order: int | None
+) -> WindowMoments:
+    if from_width:
+        if np.any(~np.isfinite(a) | ~np.isfinite(second) | (second <= 0.0)):
+            raise ValueError("Require a finite anchor and a finite positive width")
+        b = a + second
+        width = second
+    else:
+        b = second
+        if np.any(~np.isfinite(a) | ~np.isfinite(b) | (a >= b)):
+            raise ValueError("Require finite endpoints with a < b")
+        width = b - a
+
+    left_tail = b <= 0.0
+    crosses_mode = (a < 0.0) & (b > 0.0)
+    mode = np.where(a >= 0.0, a, np.minimum(b, 0.0))
+    radius = np.maximum(np.abs(a), np.abs(b))
+    linear = width * np.abs(mode)
+    quadratic = width * (0.5 * width)
+    drop = np.where(crosses_mode, radius * (0.5 * radius), linear + quadratic)
+    drop = _check_density_drop(drop, a, second, from_width)
+
+    log_width = np.log(width)
+    log_drop = np.log(drop)
+    if np.any(drop < _F64.tiny):
+        # The drop can underflow without the log of the bound underflowing.
+        fallback = np.where(
+            crosses_mode,
+            2.0 * np.log(radius) - _LOG_2,
+            log_width + np.logaddexp(np.log(np.abs(mode)), log_width - _LOG_2),
+        )
+        log_drop = np.where(drop < _F64.tiny, fallback, log_drop)
+    chosen = _select_order(drop, log_drop, rtol, order)
+    nodes, weights = _rule(chosen)
+
+    # For one-sided windows, use h*|mode| before multiplying by a node.
+    # This preserves the density tilt when h*node would be subnormal.
+    distance = np.where(left_tail[..., None], 1.0 - nodes, nodes) if np.any(left_tail) else nodes
+    exponent = distance * (linear[..., None] + distance * quadratic[..., None])
+    if np.any(crosses_mode):
+        position = (1.0 - nodes) * a[..., None] + nodes * b[..., None]
+        exponent = np.where(crosses_mode[..., None], (0.5 * position) * position, exponent)
+    weight = weights * np.exp(-exponent)
+    normalizer = np.sum(weight, axis=-1)
+    mean_u = np.sum(weight * nodes, axis=-1) / normalizer
+    symmetric = (width == -2.0 * a) if from_width else (a == -b)
+    mean_u = np.where(symmetric, 0.5, mean_u)
+    centered = nodes - mean_u[..., None]
+    variance_u = np.sum(weight * centered**2, axis=-1) / normalizer
+
+    log_variance = 2.0 * log_width + np.log(variance_u)
+    log_rel_bound = _log_relative_bound(drop, log_drop, chosen)
+    log_abs_bound = log_variance + log_rel_bound
+    log_mass_offset = log_width + np.log(normalizer) - _LOG_SQRT_2PI
+    if from_width and np.any(left_tail):
+        # In a negative one-sided window the mode is at the unrounded upper
+        # endpoint. Use the exact lower anchor and add the small density drop
+        # to the offset instead of squaring a rounded upper endpoint.
+        mode = np.where(left_tail, a, mode)
+        log_mass_offset += np.where(left_tail, drop, 0.0)
+    return WindowMoments(
+        mean=_value(np.where(symmetric, 0.0, a + width * mean_u)),
+        mean_u=_value(mean_u),
+        variance=_value(width * (width * variance_u)),
+        variance_u=_value(variance_u),
+        log_variance=_value(log_variance),
+        log_mass=_value(-(0.5 * mode) * mode + log_mass_offset),
+        order=chosen,
+        log_density_drop=_value(drop),
+        variance_quadrature_rel_bound=_value(np.exp(log_rel_bound)),
+        variance_quadrature_abs_bound=_value(np.exp(log_abs_bound)),
+        log_variance_quadrature_rel_bound=_value(log_rel_bound),
+        log_variance_quadrature_abs_bound=_value(log_abs_bound),
+    )
+
+
+def window_moments(
+    a: npt.ArrayLike, b: npt.ArrayLike, *, rtol: float = 1e-12, order: int | None = None
+) -> WindowMoments:
+    """Return conditional moments and log mass for ``a <= Z <= b``.
+
+    ``Z`` is standard normal. Inputs broadcast as binary64 and must satisfy
+    finite ``a < b`` and a log-density drop of at most one. The whole call
+    raises ``ValueError`` when a window is outside the domain. A zero-width
+    pair produced by input rounding can be supplied through
+    :func:`window_moments_from_width` if the original positive width is known.
+
+    ``rtol`` is the requested relative quadrature-error limit for variance.
+    It must be in ``(0, 1]``. The default algorithm uses the smallest common
+    order from 2 to 64 that meets the requested quadrature limit. Set ``order``
+    to an integer in that range to override automatic selection. The returned
+    bounds describe exact arithmetic, with no floating-point certification.
+
+    Log mass is a natural logarithm. If its magnitude exceeds the binary64
+    range, it is ``-inf``. If variance underflows, use ``log_variance`` or
+    ``variance_u``. The ordinary conditional mean can round to an endpoint
+    when no interior number can represent it. ``mean_u`` retains its position
+    inside the window.
+    """
+    lower, upper = np.broadcast_arrays(_array(a, "a"), _array(b, "b"))
+    with np.errstate(over="ignore", under="ignore", divide="ignore", invalid="ignore"):
+        return _evaluate(lower, upper, from_width=False, rtol=rtol, order=order)
+
+
+def window_moments_from_width(
+    a: npt.ArrayLike, width: npt.ArrayLike, *, rtol: float = 1e-12, order: int | None = None
+) -> WindowMoments:
+    """Evaluate a window from a lower endpoint and its positive width.
+
+    ``a`` and ``width`` are converted to binary64 independently and treated
+    as the inputs defining the mathematical interval ``[a, a + width]``.
+    This preserves a valid interval even when computing ``a + width`` as a
+    binary64 endpoint would round back to ``a``. The supported density range,
+    broadcasting, relative tolerance and output semantics are the same as in
+    :func:`window_moments`.
+    """
+    lower, length = np.broadcast_arrays(_array(a, "a"), _array(width, "width"))
+    with np.errstate(over="ignore", under="ignore", divide="ignore", invalid="ignore"):
+        return _evaluate(lower, length, from_width=True, rtol=rtol, order=order)

@@ -1,0 +1,10 @@
+cff-version: 1.2.0
+message: "If you use this software, please cite it using this metadata."
+type: software
+title: Gaussian Window
+version: 0.1.0
+date-released: 2026-12-02
+authors:
+  - name: ByronLi0207
+license: MIT
+abstract: "Finite Gaussian-window log mass and moments with a per-window quadrature truncation bound."

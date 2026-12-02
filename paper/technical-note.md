@@ -1,0 +1,56 @@
+# Moments of a narrow Gaussian window
+
+Gaussian Window computes the mass and conditional moments of a standard normal in a finite interval. The numerical method combines established positive quadrature and exponential scaling with a per-window error bound for the variance. Its operating domain is the set of windows whose log density drops by at most one from its maximum to its minimum. That domain includes intervals many standard deviations into either tail when the width is small enough.
+
+## Local integration
+
+Let the window be $[a,b]$, let $h=b-a>0$, and let $m$ be the point in the window closest to zero. Write $x=a+hu$ with $u\in[0,1]$ and set
+
+$$
+D(u)=\tfrac12\big[(a+hu)^2-m^2\big],\qquad M=\max_{0\le u\le1}D(u).
+$$
+
+The convexity of the squared position gives $M=\max\{D(0),D(1)\}$. Let $I(p)=\int_0^1 p(u)\exp(-D(u))\,du$. The exact outputs satisfy
+
+$$
+\begin{aligned}
+\log P(a\le Z\le b) &= -m^2/2-\tfrac12\log(2\pi)+\log h+\log I(1),\\
+E(U\mid a\le Z\le b) &= I(u)/I(1),\\
+E(Z\mid a\le Z\le b) &= a+hE(U\mid a\le Z\le b),\\
+\operatorname{Var}(Z\mid a\le Z\le b) &= h^2\min_{0\le c\le 1}I((u-c)^2)/I(1).
+\end{aligned}
+$$
+
+The minimum identity follows by expanding the squared deviation around the mean. In the discrete quadrature distribution, the analogous minimum is attained at the positively weighted mean of the nodes. The implementation evaluates the centered squares directly. The normalization uses a density between $e^{-M}$ and one. On a one-sided window, writing $d\in[0,1]$ for the fractional distance from $m$ gives $D=d(h|m|+d h^2/2)$. This computes the tilt without subtracting nearly equal squared coordinates. Log mass and log variance are assembled without first calculating the original-scale probability or variance.
+
+## Variance error bound in exact arithmetic
+
+Let $Q(p)$ be the $n$-node Gauss–Legendre approximation to $I(p)$ on $[0,1]$, with $n\ge2$. The rule has positive weights and integrates polynomials through degree $2n-1$ exactly. Taylor-expand $e^{-D}$ as a function of $D$ about $M/2$ through degree $n-2$. The uniform remainder is bounded by $\epsilon=(M/2)^{n-1}/(n-1)!$ because $|\exp(-D)|\le1$ on this range, including at every derivative order. Since $D$ is quadratic in $u$, multiplying the Taylor approximation by a polynomial of degree at most two leaves the degree at most $2n-2$.
+
+For a nonnegative polynomial $p$ of degree at most two, positivity and exactness give
+
+$$
+|I(p)-Q(p)|\le 2\epsilon\int_0^1 p(u)\,du,
+\qquad \min\{I(p),Q(p)\}\ge e^{-M}\int_0^1 p(u)\,du.
+$$
+
+For each nonzero such polynomial, both ratios $I(p)/Q(p)$ and $Q(p)/I(p)$ are at most $1+\delta$, where $\delta=2e^M\epsilon$. Apply the same bound to the normalizer $p=1$. For every $c\in[0,1]$, the normalized expectations of $(u-c)^2$ therefore agree within a multiplicative factor $(1+\delta)^2$ in both directions. Taking the minimum of each expectation over $c$ preserves these two order inequalities. The factor $h^2$ preserves them on the original scale. If $V$ is the exact variance and $V_Q$ is the exact quadrature variance, the result is
+
+$$
+\frac{|V-V_Q|}{\min(V,V_Q)} \le B_n(M)=\delta(2+\delta),\qquad
+|V-V_Q|\le V_Q B_n(M).
+$$
+
+Both denominators are positive for a nondegenerate window. The bound increases with $M$ and decreases with $n$ on the supported domain because $\delta_{n+1}/\delta_n=M/(2n)$. This lets one scan from the smallest admissible order and choose a common order using the largest drop in a batch. The public result exposes the relative and absolute bounds, with natural logarithms for values too small for ordinary representation. The returned numbers evaluate these exact-arithmetic formulas in binary64. They do not bound rounding in the inputs, nodes, elementary functions, or accumulation. The [bound study](../validation/bound_study.csv) separates resolved quadrature error from the binary64 discrepancies by evaluating the quadrature rule itself in high precision.
+
+## Inputs and numerical comparisons
+
+The endpoint API converts $a$ and $b$ to binary64 and takes those two represented endpoints as its input definition. The width API uses the real sum $a+h$ of the two independently represented inputs as the conceptual upper endpoint. It can retain an interval whose upper endpoint would round back to the anchor. The [input comparison](../validation/input_definitions.csv) measures the difference between exact decimal endpoints and their binary64 versions. The [accuracy table](../validation/accuracy.csv) compares methods at matched binary inputs. Absolute log-mass error, absolute local-mean error, and relative variance error describe different scales and are reported separately.
+
+An unrepresentable original-scale variance can round to zero even though the log variance and local variance remain useful. A conditional mean can round to an endpoint. At extremely large anchors, even the logarithm of the mass can exceed the finite binary64 range in magnitude and the result is negative infinity. The operating domain is enforced for every interval in a broadcast call.
+
+## Two likelihoods that use the same moments
+
+For $X\sim N(\mu,\sigma^2)$, write $v=\operatorname{Var}(X\mid A\le X\le B)$ in the original units. If an exact observation is sampled conditional on falling in a fixed window, the location curvature of the log likelihood is $-v/\sigma^4$ per observation. If the only observation is the event that $X$ fell in a rounding bin, the log likelihood is the log mass and its curvature is $v/\sigma^4-1/\sigma^2$. To see both identities, the derivative of the bin log mass is $(E[X\mid A\le X\le B]-\mu)/\sigma^2$ and the derivative of the conditional mean is $v/\sigma^2$. Subtract the bin log mass from the raw normal log likelihood to obtain the exact-observation curvature. The [inference analysis](../validation/README.md#statistical-consequences) evaluates the two mechanisms separately.
+
+Gauss–Legendre exactness and positivity are standard. Scaling a far-tail interval before integrating its density also has prior art. Here the contribution is the specific variance bound, adaptive order selection, and a reproducible matched-input comparison of the three outputs. [NIST quadrature reference](https://dlmf.nist.gov/3.5#v) · [Truncated normal numerical notes](https://warrenweckesser.github.io/notes/truncnorm.html)

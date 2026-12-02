@@ -1,0 +1,67 @@
+# Gaussian Window
+
+Gaussian Window computes log mass, conditional mean, and conditional variance for narrow standard-normal intervals. On the stress grid below, SciPy returned **60 impossible variances in 81 windows**. Run the quickstart to evaluate the selected window or open the static error atlas to explore all three outputs.
+
+![Matched-input error atlas with a narrow-tail counterexample and the interval variance ceiling](validation/figures/accuracy_atlas.png)
+
+## Quickstart
+
+Run the command below from a local checkout with Python 3.13 and uv available. [uv installation](https://docs.astral.sh/uv/)
+
+```sh
+uv run --locked python -c \
+  'from gaussian_window import window_moments; print(window_moments(40, 40.000001).variance)'
+```
+
+Open [`docs/index.html`](docs/index.html) from the checkout to use the interactive atlas offline. It can be served from the `docs/` directory of a static host. The [recorded parity check](validation/demo_parity.csv) compares its JavaScript kernel with the Python package.
+
+## Use the package
+
+The functions accept broadcastable real inputs and evaluate them in binary64. Both endpoints must be finite and distinct, and the drop from the highest to the lowest log density on each window must be at most one.
+
+```python
+from gaussian_window import window_moments, window_moments_from_width
+
+batch = window_moments([5.0, 40.0], [5.00001, 40.000001], rtol=1e-12)
+print(batch.mean_u, batch.variance, batch.order)
+
+# Keep the conceptual width when a separate upper endpoint would round to a.
+window = window_moments_from_width(40.0, 1e-16)
+print(window.log_mass, window.log_variance)
+```
+
+| Output | Meaning |
+| --- | --- |
+| `mean`, `variance` | Conditional moments on the standard-normal scale |
+| `mean_u`, `variance_u` | Conditional moments of the position as a fraction of the interval width |
+| `log_mass`, `log_variance` | Natural logarithms of mass and original-scale variance |
+| `order`, `log_density_drop` | Common number of quadrature nodes and drop for each input |
+| `variance_quadrature_rel_bound`, `variance_quadrature_abs_bound` | Exact-arithmetic truncation bounds evaluated in binary64 |
+| `log_variance_quadrature_rel_bound`, `log_variance_quadrature_abs_bound` | Natural logarithms of those bounds |
+
+`rtol` is a positive relative quadrature target at most one. The package selects a common order for a batch. Pass `order=` to study a fixed rule even when it exceeds the requested error budget. Scalar calls return scalar fields, and array calls return fields with the broadcast shape. Unsupported windows raise `ValueError`. For a nonstandard normal, first standardize the endpoints (or anchor and width), then map the conditional mean and variance back with the location and scale. Use the standardized log mass directly.
+
+## Why it works
+
+With $h=b-a$, use $u=(x-a)/h$ and divide the density by its value at the mode within the window. Integrate the scaled density and its positively weighted centered squared deviations. In particular, the unscaled variance is
+
+$$
+h^2\min_{c\in[0,1]}\frac{\int_0^1 (u-c)^2 e^{-D(u)}\,du}{\int_0^1 e^{-D(u)}\,du}.
+$$
+
+Here $D(u)$ is the log-density drop from the mode. Positivity and polynomial exactness give a uniform bound on the quadratic expectations before minimization. The resulting variance bound informs order selection. [Full derivation and formulas](paper/technical-note.md)
+
+## Evidence and limits
+
+- The [matched-input accuracy table](validation/accuracy.csv) records log-mass, local-mean, and variance differences against a high-precision reference. It includes supported density slopes near the boundary, reflection pairs, windows crossing the mode, adjacent floats, and an explicit-width case. The [bound study](validation/bound_study.csv) varies order where the truncation error can be measured independently of binary64 arithmetic.
+- The [comparison guide](validation/README.md#comparators-and-timing) covers SciPy, R `truncnorm`, the stable truncated Gaussian Torch package, and Apache Commons Statistics. Scaled adaptive quadrature already solves the accuracy problem on these inputs. The package adds a variance bound and is faster in the measured batch, while adaptive quadrature is faster in the measured scalar case.
+- The [statistical checks](validation/README.md#statistical-consequences) examine a hard-truncated Gaussian location likelihood with known scale, and a separate rounded-temperature working likelihood. The former tests how variance error propagates to Wald intervals. The latter checks whether the fit changes on ordinary public rounding bins.
+- The runtime has a narrow scope. General truncated-normal software offers intervals with large density drops, infinite endpoints, distributions and samplers. This package uses finite narrow windows and returns a variance quadrature target and local or log-scale outputs. The bound excludes floating-point rounding. Endpoint rounding, subnormal variance, and finite representation of log mass are described in the [technical note](paper/technical-note.md#inputs-and-numerical-comparisons).
+
+## Reproduce or check the build
+
+```sh
+make all
+```
+
+The locked analysis rebuilds the comparisons, inferential results, figures, and browser data. `make all-native` also provisions and requires the pinned R, Torch, and Java comparisons on the benchmark platform. The [validation guide](validation/README.md) lists prerequisites and explains the benchmark conditions. Use `make checks` for tests, lint, and types, and `make build` for the wheel and source distribution. The source fixture is bundled with its [data licence](validation/data/README.md). [Citation](CITATION.cff) · [Changelog](CHANGELOG.md) · [MIT licence](LICENSE)

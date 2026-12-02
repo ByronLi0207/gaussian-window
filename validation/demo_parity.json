@@ -1,0 +1,51 @@
+{
+  "node": "v24.16.0",
+  "numpy": "2.5.5",
+  "submitted_cases": 226,
+  "successful_cases": 216,
+  "rejected_cases": 10,
+  "original_grid_cases": 81,
+  "checked_fields_for_accepted_cases": [
+    "mean",
+    "mean_u",
+    "variance",
+    "variance_u",
+    "log_variance",
+    "log_mass",
+    "order",
+    "log_density_drop",
+    "variance_quadrature_rel_bound",
+    "variance_quadrature_abs_bound",
+    "log_variance_quadrature_rel_bound",
+    "log_variance_quadrature_abs_bound"
+  ],
+  "max_absolute_difference": {
+    "mean": 2.220446049250313e-16,
+    "mean_u": 1.6653345369377348e-16,
+    "variance": 2.7755575615628914e-17,
+    "variance_u": 2.7755575615628914e-17,
+    "log_variance": 3.552713678800501e-15,
+    "log_mass": 7.105427357601002e-15,
+    "order": 0.0,
+    "log_density_drop": 0.0,
+    "variance_quadrature_rel_bound": 2.4233807008389483e-27,
+    "variance_quadrature_abs_bound": 6.310887241768094e-29,
+    "log_variance_quadrature_rel_bound": 3.552713678800501e-15,
+    "log_variance_quadrature_abs_bound": 7.105427357601002e-15
+  },
+  "max_relative_difference_for_nonzero_expected_values": {
+    "mean": 3.7225644089011018e-16,
+    "mean_u": 3.959006049914026e-16,
+    "variance": 4.543839064209302e-16,
+    "variance_u": 3.607332833111652e-16,
+    "log_variance": 2.667171334645712e-16,
+    "log_mass": 6.302478255423392e-16,
+    "order": 0.0,
+    "log_density_drop": 0.0,
+    "variance_quadrature_rel_bound": 3.536366713830885e-15,
+    "variance_quadrature_abs_bound": 7.189536246456308e-15,
+    "log_variance_quadrature_rel_bound": 1.2684205363936488e-16,
+    "log_variance_quadrature_abs_bound": 2.1963481487199919e-16
+  },
+  "checks_failed": []
+}
