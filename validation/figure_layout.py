@@ -13,7 +13,7 @@ def new_figure(
     dpi=200,
     title_chars=46,
     subtitle_chars=78,
-    plot_bottom=0.21,
+    plot_bottom=0.24,
 ):
     """Create the page and return (fig, ax). Sizes scale with the width."""
     fig = plt.figure(figsize=(width_px / dpi, height_px / dpi), dpi=dpi, facecolor="white")
