@@ -8,3 +8,4 @@ authors:
   - name: ByronLi0207
 license: MIT
 abstract: "Finite Gaussian-window log mass and moments with a per-window quadrature truncation bound."
+repository-code: "https://github.com/ByronLi0207/gaussian-window"
