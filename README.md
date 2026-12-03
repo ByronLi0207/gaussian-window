@@ -4,7 +4,7 @@
 
 <sub>Figure 1. Conditional variance estimates for [40, 40.000001], evaluated at matched binary64 endpoints.</sub>
 
-Gaussian Window computes log probability mass, conditional mean, and conditional variance for narrow standard-normal intervals. SciPy's `scipy.stats.truncnorm.stats` returned 60 impossible variances in 81 stress-test windows. On the same inputs, `scipy.stats.truncate(Normal()).variance()` returned 38 variances above the ceiling. The [interactive comparison](docs/index.html) shows the three quantities and lets you evaluate your own interval. [Recorded test results](validation/summary.json)
+Gaussian Window computes log probability mass, conditional mean, and conditional variance for narrow standard-normal intervals. SciPy's `scipy.stats.truncnorm.stats` returned 60 impossible variances in 81 stress-test windows. On the same inputs, `scipy.stats.truncate(Normal()).variance()` returned 38 variances above the ceiling on the Apple Silicon benchmark configuration and 37 in a Linux x86-64 run. The [interactive comparison](docs/index.html) shows the three quantities and lets you evaluate your own interval. [Recorded test results](validation/summary.json)
 
 ## Installation
 
