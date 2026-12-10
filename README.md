@@ -43,6 +43,25 @@ window_moments_from_width(1e20, 1e-22).variance   # 8.33329166683201e-46
 
 For a normal variable with mean μ and standard deviation σ, pass (a − μ)/σ and (b − μ)/σ, then scale the mean by σ and the variance by σ².
 
+## Score inspection limits from a CSV
+
+The CSV command takes `lower`, `upper`, `loc` and `scale` in measurement units. The scale is the positive standard deviation. The command handles narrow, wide and one-sided windows. Use `-inf` or `inf` for an open bound.
+
+From the checkout, run the installed command on the [example](examples/inspection-windows.csv).
+
+```sh
+gaussian-window examples/inspection-windows.csv
+```
+
+```csv
+lot,Lower,Upper,Loc,Scale,mean,variance,log_mass
+SH-17,"1,249.50","1,250.50","1,250.00",0.125,1250.0,0.015608270162069907,-6.334448988607816e-05
+SH-18,"1,250.390","1,250.395","1,250.00",0.125,1250.39244768321,2.0815802358421605e-06,-9.067023837751126
+SH-19,"1,249.70",inf,"1,250.00",0.125,1250.0028224534503,0.014770297721396451,-0.008231320482321551
+```
+
+The command preserves source fields and appends the conditional mean, variance and natural log of the acceptance probability. Headers are case-insensitive. UTF-8 with BOM, CRLF and blank lines are accepted. Quote numbers with thousands separators. Invalid rows report the line and column and exit with status 2.
+
 ## When to use it
 
 Use it for narrow intervals: the normal density may change by at most a factor of e between a and b. Wider intervals raise `ValueError`, and for those the standard formulas in SciPy are fine.

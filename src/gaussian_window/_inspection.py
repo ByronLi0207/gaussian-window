@@ -1,0 +1,137 @@
+"""Conditional moments in measurement units for the CSV command."""
+
+import math
+
+import numpy as np
+
+from ._core import _LOG_SQRT_2PI, _FloatArray, _rule, window_moments, window_moments_from_width
+
+
+def _scaled_difference(high: float, low: float, scale: float) -> float:
+    difference = high - low
+    if math.isinf(difference):
+        return high / scale - low / scale
+    return difference / scale
+
+
+def _width_times(lower: float, upper: float, factor: float) -> float:
+    width = upper - lower
+    if math.isinf(width):
+        return upper * factor - lower * factor
+    return width * factor
+
+
+def _flat_window(
+    lower: float, upper: float, scale: float, near: float
+) -> tuple[float, float, float]:
+    # If the standardized width rounds to zero, the variation in density
+    # is negligible for a finite mode. Keep the width in measurement units.
+    width = upper - lower
+    deviation = width / math.sqrt(12.0)
+    log_density = -(0.5 * near) * near - _LOG_SQRT_2PI
+    return (
+        lower + 0.5 * width,
+        deviation * deviation,
+        log_density + math.log(width) - math.log(scale),
+    )
+
+
+def _quadrature(length: float, linear: float, quadratic: float) -> tuple[_FloatArray, _FloatArray]:
+    # In these coordinates the omitted density is bounded by exp(-t)
+    # beyond 64. Split the retained range so nodes resolve the mode.
+    length = min(length, 64.0)
+    panels = max(1, math.ceil(length / 2.0))
+    nodes, weights = _rule(16)
+    step = length / panels
+    points = (np.arange(panels)[:, None] + nodes) * step
+    weighted = (step * weights) * np.exp(-points * (linear + quadratic * points))
+    return points.ravel(), weighted.ravel()
+
+
+def _wide_crossing(
+    left: float, right: float, loc: float, scale: float
+) -> tuple[float, float, float]:
+    negative, negative_weights = _quadrature(left, 0.0, 0.5)
+    positive, positive_weights = _quadrature(right, 0.0, 0.5)
+    points = np.concatenate((-negative, positive))
+    weights = np.concatenate((negative_weights, positive_weights))
+    mass = float(weights.sum())
+    near, far = sorted((left, right))
+    center = 0.0
+    if near != far:
+        # The first moment is a difference of boundary densities. Form
+        # that difference before rounding two nearly equal densities.
+        distance = far - near
+        drop = distance * (near + 0.5 * distance)
+        first = math.exp(-(0.5 * near) * near) * -math.expm1(-drop)
+        center = math.copysign(first / mass, right - left)
+    deviation = scale * math.sqrt(float(np.dot(weights, (points - center) ** 2)) / mass)
+    removed = 0.5 * (math.erfc(left / math.sqrt(2)) + math.erfc(right / math.sqrt(2)))
+    log_mass = math.log1p(-removed)
+    return loc + scale * center, deviation * deviation, log_mass
+
+
+def _wide_tail(near: float, width: float) -> tuple[float, float, float]:
+    # Reflect left tails and integrate away from the closest endpoint in
+    # units of 1/max(1, near) standard deviations.
+    factor = 1.0 / max(1.0, near)
+    points, weights = _quadrature(width / factor, min(near, 1.0), 0.5 * factor * factor)
+    mass = float(weights.sum())
+    center = float(np.dot(weights, points)) / mass
+    variance = float(np.dot(weights, (points - center) ** 2)) / mass
+    log_mass = -(0.5 * near) * near + (math.log(factor) + math.log(mass) - _LOG_SQRT_2PI)
+    return factor * center, factor * math.sqrt(variance), log_mass
+
+
+def inspection_moments(
+    lower: float, upper: float, loc: float, scale: float
+) -> tuple[float, float, float]:
+    """Return conditional mean, variance and log mass for validated CSV inputs."""
+    if lower == -math.inf and upper == math.inf:
+        return loc, scale * scale, 0.0
+
+    if lower < loc < upper:
+        left = _scaled_difference(loc, lower, scale)
+        right = _scaled_difference(upper, loc, scale)
+        if left == right == 0.0:
+            return _flat_window(lower, upper, scale, 0.0)
+        if max(left, right) < 1.5:
+            try:
+                result = window_moments(-left, right)
+            except ValueError:
+                pass  # The public kernel enforces its exact narrow-domain boundary.
+            else:
+                deviation = _width_times(lower, upper, math.sqrt(float(result.variance_u)))
+                return (
+                    loc + scale * float(result.mean),
+                    deviation * deviation,
+                    float(result.log_mass),
+                )
+        return _wide_crossing(left, right, loc, scale)
+
+    reflected = upper <= loc
+    anchor = upper if reflected else lower
+    sign = -1.0 if reflected else 1.0
+    near = (
+        _scaled_difference(loc, upper, scale)
+        if reflected
+        else _scaled_difference(lower, loc, scale)
+    )
+    if not math.isfinite(near):
+        column = "upper" if reflected else "lower"
+        raise ValueError(f"column {column!r}: standardized endpoint is out of range")
+    width = _scaled_difference(upper, lower, scale)
+    if width == 0.0:
+        return _flat_window(lower, upper, scale, near)
+    if width * (near + 0.5 * width) <= 1.0:
+        try:
+            result = window_moments_from_width(near, width)
+        except ValueError:
+            pass
+        else:
+            offset = _width_times(lower, upper, float(result.mean_u))
+            deviation = _width_times(lower, upper, math.sqrt(float(result.variance_u)))
+            return anchor + sign * offset, deviation * deviation, float(result.log_mass)
+    center, deviation, log_mass = _wide_tail(near, width)
+    deviation *= scale
+    return anchor + sign * (scale * center), deviation * deviation, log_mass
