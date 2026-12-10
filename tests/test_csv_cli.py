@@ -30,6 +30,21 @@ def test_csv_help_explains_how_to_save_standard_output():
     assert "gaussian-window input.csv > scored.csv" in help_text
 
 
+def test_csv_prefix_help_explains_which_results_are_included():
+    result = subprocess.run(
+        [sys.executable, "-m", "gaussian_window", "--help"],
+        capture_output=True,
+        check=False,
+        text=True,
+    )
+
+    assert result.returncode == 0
+    option_help = result.stdout.partition("\n  --prefix PREFIX")[2].partition("\n\n")[0]
+    help_text = " ".join(option_help.split())
+    assert "prefix the yield_pct, below_ppm and above_ppm headers" in help_text
+    assert "Add --details to include prefixed mean, variance and log_mass" in help_text
+
+
 def test_csv_preserves_headers_fields_and_record_order(tmp_path):
     path = tmp_path / "input data.csv"
     path.write_bytes(
@@ -117,6 +132,20 @@ def test_quality_csv_rejects_a_prefixed_output_collision(tmp_path):
     assert "line 1, column" in diagnostic
     assert "GW_YIELD_PCT" in diagnostic
     assert "--prefix" in diagnostic
+    assert "--details" in diagnostic
+
+
+def test_quality_csv_rejects_a_decimal_comma(tmp_path):
+    path = tmp_path / "comma.csv"
+    path.write_text('lower,upper,loc,scale\n9,11,10,"0,125"\n', encoding="utf-8")
+
+    result = run_csv(path, "--quality")
+
+    assert_csv_error(result, 2, "scale")
+    diagnostic = result.stderr.decode("utf-8")
+    assert path.name in diagnostic
+    assert "Use a decimal point" in diagnostic
+    assert "0.125" in diagnostic
 
 
 @pytest.mark.parametrize(

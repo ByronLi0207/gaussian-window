@@ -6,9 +6,11 @@ How to score inspection limits from a CSV, use the browser and Python examples, 
 
 Supply four columns in measurement units. `lower` and `upper` are the specification limits. `loc` and `scale` are the process mean and positive standard deviation. Estimate them from representative measurements taken before screening. Check that the process is stable and the normal model fits those measurements. Estimates from accepted parts alone can misstate yield. [NIST process capability handbook](https://www.itl.nist.gov/div898/handbook/pmc/section1/pmc16.htm)
 
-Header matching ignores case and surrounding spaces. If an input header matches a result header, use `--prefix` or rename the input header.
+Header matching ignores case and surrounding spaces. If an input header matches a result header, rename the input header or choose a prefix that avoids the match. A prefix on its own selects the three quality columns. Add `--details` to include the conditional statistics too. [Report columns and example](#get-a-quality-report)
 
-Use UTF-8. A BOM, CRLF and blank lines are accepted. Quote fields containing commas, including numbers with thousands separators. Each row needs all four numeric values. On invalid input the command exits with status 2 and writes no CSV. Row errors identify the file, line and column.
+Use UTF-8. A BOM, CRLF and blank lines are accepted. Use a period as the decimal point, as in `0.125`. Use commas only to group thousands in the integer part. The first group has one to three digits and starts with a nonzero digit. Each later group has three digits, as in `"1,250.00"`. Quote any field that contains a comma.
+
+Each row needs all four numeric values. On invalid input the command exits with status 2 and writes no CSV. Row errors identify the file, line and column.
 
 For extreme inputs, binary64 rounding can yield a variance of zero or a log mass of `-inf`.
 
@@ -38,21 +40,27 @@ The output keeps the input columns and appends `mean` and `variance` for parts w
 
 ## Get a quality report
 
-Use `--quality` with the standard headers, or select your export headers with the column options below. The report keeps the source columns and appends `yield_pct` for percent within spec, then `below_ppm` and `above_ppm` for parts per million beyond each limit.
+Use `--quality` with the standard headers, or select your export headers with the column options below. The report keeps the source columns and appends `yield_pct` for estimated percent within spec, then `below_ppm` and `above_ppm` for estimated parts per million beyond each limit.
 
 ```sh
 gaussian-window examples/inspection-windows.csv --quality
 ```
 
-Use `--details` to append `mean`, `variance` and `log_mass`. The prefix applies to every result header and includes any separator you supply. Small rates can appear in scientific notation. Values below the floating-point range may round to zero.
+Use `--details` to include `mean`, `variance` and `log_mass` after the three quality columns. Small rates can appear in scientific notation. Values below the floating-point range may round to zero.
 
 ```sh
 gaussian-window examples/inspection-windows.csv --details
 ```
 
+`--prefix gw_` on its own selects `gw_yield_pct`, `gw_below_ppm` and `gw_above_ppm`. Combine it with `--details` to include `gw_mean`, `gw_variance` and `gw_log_mass`. The prefix applies to every result header and includes any separator you supply.
+
+```sh
+gaussian-window examples/inspection-windows.csv --details --prefix gw_
+```
+
 ## Map your CSV headers
 
-Run from the root of a cloned repository. This [synthetic fill-weight export](../examples/quality-export.csv) uses grams.
+Run from the root of a cloned repository. The column options select the three quality columns. Add `--details` to include the conditional statistics. This synthetic fill-weight export uses grams. [Example CSV](../examples/quality-export.csv)
 
 ```sh
 gaussian-window examples/quality-export.csv --lower-column LSL --upper-column USL --loc-column Mean --scale-column StdDev --prefix gw_
@@ -80,9 +88,7 @@ print(m.variance)   # 8.333333290587095e-14
 print(m.log_mass)   # -814.7344690936271
 ```
 
-Here the variance cannot exceed one quarter of the squared interval width, about 2.5e-13. On this input, SciPy 1.18.1's `scipy.stats.truncnorm.stats` returned 7.73e-06.
-
-![Variance from SciPy, this package and the high-precision reference for the interval from 40 to 40.000001.](../validation/figures/accuracy_atlas.png)
+Here the variance cannot exceed one quarter of the squared interval width, about 2.5e-13. On this input, SciPy 1.18.1's `scipy.stats.truncnorm.stats` returned 7.73e-06. [Variance comparison figure](../validation/figures/accuracy_atlas.png)
 
 The Python functions accept scalars or broadcastable arrays. They require finite windows where the highest density is at most e times the lowest density. Inputs outside this range raise `ValueError`. Use `window_moments_from_width(a, width)` when adding the width to `a` rounds back to `a`. Use `window_log_mass_ratio_from_width(a, w1, w2)` for the log probability ratio of two intervals with the same lower end.
 
@@ -137,32 +143,26 @@ print(window_log_mass_ratio_from_width(1e8, 1.1e-9, 1e-9))
 
 The ratio API factors out the common anchor density, then compares the widths and their scaled integrals. Both windows must lie within the supported density drop. This example returns about 0.0904. [Matched high-precision ratios](../validation/mass_ratio.csv)
 
-## Numerical method
-
-With $h=b-a$, use $u=(x-a)/h$ and divide the density by its value at the mode within the window. Integrate the scaled density and its positively weighted centered squared deviations. In particular, the unscaled variance is
-
-$$
-h^2\min_{c\in[0,1]}\frac{\int_0^1 (u-c)^2 e^{-D(u)}\,du}{\int_0^1 e^{-D(u)}\,du}.
-$$
-
-Here $D(u)$ is the log-density drop from the mode. Positivity and polynomial exactness give a uniform bound on the quadratic expectations before minimization. The resulting variance bound informs order selection. [Full derivation and formulas](../paper/technical-note.md)
-
 ## Validation
 
-- The [matched-input accuracy table](../validation/accuracy.csv) records log-mass, mean, and variance differences against a high-precision reference. Cases include nearly symmetric windows crossing zero and explicit widths far smaller than the spacing of the tail anchor. The [bound study](../validation/bound_study.csv) varies order where the truncation error can be measured independently of binary64 arithmetic.
-- The [comparison guide](../validation/README.md#comparators-and-timing) covers SciPy, R `truncnorm`, the stable truncated Gaussian Torch package, and Apache Commons Statistics. The timing study uses warmed scalar calls and three batch sizes. It includes a wider holdout and compares equal-output fixed Gauss–Legendre and density series alongside the adaptive and native implementations. Reports list the observed errors, output fields, and timings for each workload.
-- The [statistical checks](../validation/README.md#statistical-consequences) examine a hard-truncated Gaussian location likelihood with known scale, and a separate rounded-temperature working likelihood. They compare Wald and likelihood-ratio coverage on paired fits, including uniform and linear-tilt variance controls. The linear-tilt control and the adaptive reference give the same coverage decisions in these simulations. A separate rounded-weather example checks a scaled adaptive fallback and a common-anchor score.
+The Python functions use the variance quadrature bound to select an order for supported narrow windows. The bound describes the error from the quadrature rule in exact arithmetic and excludes floating-point rounding. [Derivation](../paper/technical-note.md#variance-error-bound-in-exact-arithmetic) · [Bound study](../validation/bound_study.csv)
+
+The accuracy table compares log mass, mean and variance against a high-precision reference. [Matched-input accuracy table](../validation/accuracy.csv) · [Comparators and timings](../validation/README.md#comparators-and-timing) · [Statistical checks](../validation/README.md#statistical-consequences)
 
 ## Limitations
 
-The Python functions use finite narrow windows and return a variance quadrature bound and local or log-scale outputs. The bound excludes floating-point rounding. The [CSV command](../README.md#score-inspection-limits-from-a-csv) also accepts wide and open-ended windows and returns moments in measurement units. Endpoint rounding, subnormal variance, and finite representation of log mass are described in the [technical note](../paper/technical-note.md#inputs-and-numerical-comparisons).
+The [CSV command](../README.md#score-inspection-limits-from-a-csv) also accepts wide and open-ended windows and returns conditional moments in measurement units when requested. The technical note covers endpoint rounding, subnormal variance and finite representation of log mass. [Numerical limits](../paper/technical-note.md#inputs-and-numerical-comparisons)
 
 ## Reproduction
 
-```sh
-make all
-```
+Run these commands from the checkout on a POSIX host with Python 3.13, uv, Node.js 22 or later, and Make. If the install environment is active, run `deactivate` first. For the native comparisons, use Apple Silicon macOS, CPython 3.13, R 4.5.2 and a C compiler. The first native run needs network access. [Validation guide](../validation/README.md#reproduction)
 
-`make all` rebuilds the portable comparisons, inferential results, figures, and browser data. `make all-native` adds the pinned R, Torch, and Java comparisons on the benchmark platform and records their tables in `validation/native/`. Use `make all` to restore the portable view after a native run. Use `make figures` to redraw the figures from the recorded validation tables. Timing results and figures can vary with the machine and fonts. The [validation guide](../validation/README.md) lists prerequisites and explains how to export individual simulation results.
+| Task | Command |
+| --- | --- |
+| Rebuild the portable comparisons, figures and browser data | `make all` |
+| Add the native R, Torch and Java comparisons on the benchmark platform | `make all-native` |
+| Redraw the figures from the saved tables | `make figures` |
+| Run tests, lint and type checks | `make checks` |
+| Build and check the wheel and source distribution | `make build` |
 
-If the install environment is active, run `deactivate` first. Run `make checks` for tests, lint, and types. Run `make build` to build and check the wheel and source distribution.
+The native run saves comparison tables under `validation/native/`. Run `make all` to restore the portable figures and browser data. Timing results and figures can vary with the machine and fonts.

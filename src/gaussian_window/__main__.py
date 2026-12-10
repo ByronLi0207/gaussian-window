@@ -18,7 +18,7 @@ _REQUIRED = ("lower", "upper", "loc", "scale")
 _OUTPUT = ("mean", "variance", "log_mass")
 _QUALITY = ("yield_pct", "below_ppm", "above_ppm")
 _BOUNDS = ("lower", "upper")
-_GROUPED = re.compile(r"[+-]?[0-9]{1,3}(?:,[0-9]{3})+(?:\.[0-9]*)?(?:[eE][+-]?[0-9]+)?")
+_GROUPED = re.compile(r"[+-]?[1-9][0-9]{0,2}(?:,[0-9]{3})+(?:\.[0-9]*)?(?:[eE][+-]?[0-9]+)?")
 _INFINITIES = {"inf", "+inf", "-inf", "infinity", "+infinity", "-infinity"}
 
 
@@ -64,7 +64,8 @@ def _columns(
         if column in output:
             raise ValueError(
                 f"line {line}, column {name!r}: The output uses {output[column]!r}. "
-                "Rename or remove this input column. You can also choose a different --prefix."
+                "Rename or remove this input column. You can also choose a different --prefix. "
+                "Pair --prefix with --details to include conditional statistics."
             )
         indices[column] = index
     mapped: dict[str, int] = {}
@@ -87,8 +88,9 @@ def _number(cell: str, line: int, column: str, *, allow_infinity: bool) -> float
     if "," in cell:
         if not _GROUPED.fullmatch(cell):
             raise ValueError(
-                f"{location}: expected groups of three digits after each comma. "
-                "Correct the grouping or remove the commas."
+                f"{location}: Use a decimal point, as in 0.125. For thousands separators, "
+                "start with one to three digits and no leading zero. "
+                "Use groups of three digits after each comma."
             )
         cell = cell.replace(",", "")
     try:
@@ -186,7 +188,13 @@ def main() -> int:
         parser.add_argument(
             f"--{role}-column", metavar="HEADER", help=f"input header for {role} (default: {role})"
         )
-    parser.add_argument("--prefix", help="prepend this text to each result header")
+    parser.add_argument(
+        "--prefix",
+        help=(
+            "prefix the yield_pct, below_ppm and above_ppm headers. "
+            "Add --details to include prefixed mean, variance and log_mass."
+        ),
+    )
     args = parser.parse_args()
     mappings = {role: getattr(args, f"{role}_column") for role in _REQUIRED}
     input_names = {role: role if name is None else name for role, name in mappings.items()}
