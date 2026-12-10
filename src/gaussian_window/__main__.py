@@ -86,7 +86,8 @@ def _columns(
         if column not in indices:
             raise ValueError(
                 f"line {line}, column {name!r}: missing required column. "
-                f"Add that header or use --{role}-column with an existing header."
+                "Supply the limits, mean and standard deviation in one CSV row per process model. "
+                f"Add that header to the model CSV or use --{role}-column with an existing header."
             )
         if column in roles_by_column:
             previous = roles_by_column[column]

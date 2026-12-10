@@ -42,6 +42,7 @@ Run the shell examples with repository paths from the checkout. The Python secti
 
 | Task | Command | How to use it |
 | --- | --- | --- |
+| Estimate yield from measured wafer thicknesses | `gaussian-window examples/furnace-input.csv --quality` | [Furnace oxide thickness case](docs/case-furnace.md) |
 | Save mean, variance and log mass | `gaussian-window examples/inspection-windows.csv > scored.csv` | [Save a scored CSV](docs/details.md#save-a-scored-csv) |
 | Include conditional moments in a quality report | `gaussian-window examples/inspection-windows.csv --details` | [Get a quality report](docs/details.md#get-a-quality-report) |
 | Get a quality report with different input headers | `gaussian-window examples/quality-export.csv --lower-column LSL --upper-column USL --loc-column Mean --scale-column StdDev` | [Map your CSV headers](docs/details.md#map-your-csv-headers) |

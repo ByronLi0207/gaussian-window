@@ -374,6 +374,23 @@ def test_csv_reports_missing_required_header(tmp_path):
     assert_csv_error(run_csv(path), 2, "scale")
 
 
+def test_csv_explains_required_model_input_for_raw_measurements(tmp_path):
+    path = tmp_path / "FURNACE.DAT"
+    path.write_text(
+        "This is the Dataplot data file        FURNACE.DAT\n"
+        "RUN   ZONE    WAFER    THICKNESS\n"
+        " 1       1       1       546\n",
+        encoding="utf-8",
+    )
+
+    result = run_csv(path, "--quality")
+
+    assert_csv_error(result, 1, "lower")
+    diagnostic = result.stderr.decode("utf-8")
+    assert "one CSV row per process model" in diagnostic
+    assert "limits, mean and standard deviation" in diagnostic
+
+
 def test_csv_explains_a_conflict_with_an_output_header(tmp_path):
     path = tmp_path / "conflicting-header.csv"
     path.write_text("Lower,Upper,Loc,Scale,Mean\n-1,1,0,1,0\n", encoding="utf-8")
