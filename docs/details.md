@@ -107,7 +107,7 @@ Week,Machine,PartNo,SpecRev,Unit,Lower limit,Upper limit,Sample count,Mean,Sampl
 
 Each row covers one machine, part and drawing revision for the ISO week. Use one row in the limits CSV per `--spec-key`. The specification keys must also be in `--group-by`. The command matches header names without regard to case or surrounding spaces. It matches key values exactly and carries the group keys into the report.
 
-Use the same unit for readings and limits. Use UTF-8, decimal points and quoted thousands separators. Blank lines are accepted. The date column accepts ISO dates and timestamps, or dates such as `12/02/2026` and `2026/12/02` with an optional time such as `15:25:00`. For a one-week report, filter the input readings to that ISO week before running the command. Omit `--date-column` to pool all dates within each group.
+Use the same unit for readings and limits. Use UTF-8, decimal points and quoted thousands separators. Blank lines are accepted. The date column accepts ISO dates and timestamps, or dates such as `12/02/2026` and `2026/12/02` with an optional time such as `15:25:00`. Add `--week 2026-W49` to rank only that ISO week. Supply `--date-column` with `--week`. Omit `--date-column` to pool all dates within each group.
 
 The CSV includes the observed counts, limits, unit, sample mean and sample standard deviation. Readings on either limit are within spec. Predicted PPM uses a normal model fitted with the sample mean and sample standard deviation. Ppk is the smaller of `(mean - lower limit) / (3 × sample SD)` and `(upper limit - mean) / (3 × sample SD)`. Check process stability and normal fit before acting on the ranks.
 
@@ -129,6 +129,41 @@ Observed shows out-of-spec count / sample count (below, above).
 | 2026-W49 | LATHE-03 | SFT-25 | C | 24.950 | 25.050 | 2/12 (2, 0) | 130660 (below) | 0.374 |
 | 2026-W49 | LATHE-02 | SFT-25 | C | 24.950 | 25.050 | 1/12 (0, 1) | 106468 (above) | 0.415 |
 | 2026-W49 | LATHE-01 | SFT-25 | C | 24.950 | 25.050 | 0/12 (0, 0) | 186.802 (equal tails) | 1.25 |
+
+### List readings for recheck
+
+Give the shift lead the readings that fall outside the drawing limits. This synthetic export contains 600 shaft diameter readings in mm from three lathes and two shifts over two weeks. Part B-180 changes drawing revision between weeks. [Synthetic gage export](../examples/gage-rolling.csv) · [Synthetic drawing limits](../examples/gage-rolling-specs.csv)
+
+```sh
+gaussian-window examples/gage-rolling.csv --specs examples/gage-rolling-specs.csv \
+  --group-by Machine PartNo SpecRev --spec-key PartNo SpecRev \
+  --value-column OD_mm --date-column Timestamp --unit mm \
+  --lower-column LSL_mm --upper-column USL_mm --week 2026-W49 \
+  --recheck --output shaft-recheck.csv
+```
+
+```text
+8 of 300 readings outside limits (1 below, 7 above) in 2026-W49.
+Wrote shaft-recheck.csv
+```
+
+The first row is from work order `WO-49071B` on shift B.
+
+```csv
+Week,Machine,PartNo,SpecRev,Shift,WorkOrder,SerialNo,Timestamp,Reading,Lower limit,Upper limit,Outside limit,Unit
+2026-W49,CNC-07,A-250,F,B,WO-49071B,07-00111,2026-11-30T14:17:00,25.057,24.950,25.050,Above,mm
+```
+
+Set `--date-column` and include `Shift`, `WorkOrder` and `SerialNo` in the readings file. The list uses your `--group-by` names and keeps the original key values and timestamps. Rows follow input order. Readings on either limit are within spec. A week with readings all within spec produces a CSV header with no data rows. If the selected week has no readings, check the dates or pick a different week.
+
+Use `--output shaft-recheck.md` for a Markdown table with the unit and source file names above it. Omit `--week` to list readings for all weeks in the input.
+
+To rank the same week, remove `--recheck` and use `--output shaft-week.md` in the command above. The first terminal line gives the highest predicted rate for that week.
+
+```text
+Highest predicted total: 2026-W49 / CNC-07 / A-250 / F, 124764 PPM (mostly above the upper limit).
+Wrote shaft-week.md
+```
 
 ## Use the browser calculator
 

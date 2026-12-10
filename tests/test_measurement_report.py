@@ -1,6 +1,7 @@
 import csv
 import html
 import math
+import statistics
 import subprocess
 import sys
 from pathlib import Path
@@ -424,3 +425,161 @@ def test_measurement_report_rejects_invalid_options_and_keeps_inputs(
     assert (raw.read_bytes(), specs.read_bytes()) == original
     if output not in exports:
         assert not output.exists()
+
+
+@pytest.fixture
+def recheck_exports(tmp_path):
+    raw = tmp_path / "rolling.csv"
+    raw.write_text(
+        " TIMEstamp , MACHINE , shifT , workORDER ,PartNo,SpecRev,SerialNo,OD_mm\n"
+        '2025-12-28,002,A,00016,0007,D,00008,"1,248"\n'
+        '2025-12-29,002,A,00017,0007,C,00009,"1,248"\n'
+        '12/30/2025 08:05:00,002,A,00017,0007,C,00010,"1,249"\n'
+        "\n"
+        '2025/12/31 22:30:00,002,B,00018,0007,C,00011,"1,251"\n'
+        '2026-01-04T23:30:00-08:00,002,B,00018,0007,C,00012,"1,252.125"\n'
+        '2026-01-05,002,A,00019,0007,C,00013,"1,250"\n',
+        encoding="utf-8-sig",
+    )
+    specs = tmp_path / "limits.csv"
+    specs.write_text(
+        ' partno , SPECREV, LSL_mm,USL_MM\n0007,C,"1,249","1,251"\n0007,D,1249,1253\n',
+        encoding="utf-8-sig",
+    )
+    return raw, specs
+
+
+def test_recheck_csv_keeps_trace_keys_and_only_lists_actual_breaches(
+    tmp_path, recheck_exports, monkeypatch
+):
+    monkeypatch.setenv("LC_ALL", "C")
+    monkeypatch.setenv("PYTHONCOERCECLOCALE", "0")
+    monkeypatch.setenv("PYTHONUTF8", "0")
+    monkeypatch.setenv("PYTHONIOENCODING", "ascii")
+    output = tmp_path / "recheck.csv"
+    result = run_report(*recheck_exports, output, "--date-column", "timestamp", "--recheck")
+
+    assert result.returncode == 0, result.stderr
+    assert result.stdout.splitlines()[0] == "3 of 6 readings outside limits (2 below, 1 above)."
+    assert output.read_bytes().startswith(b"\xef\xbb\xbf")
+    headings = (
+        "Week,Machine,PartNo,SpecRev,Shift,WorkOrder,SerialNo,Timestamp,"
+        "Reading,Lower limit,Upper limit,Outside limit,Unit"
+    )
+    assert output.read_text(encoding="utf-8-sig").splitlines() == [
+        headings,
+        "2025-W52,002,0007,D,A,00016,00008,2025-12-28,1248,1249,1253,Below,mm",
+        "2026-W01,002,0007,C,A,00017,00009,2025-12-29,1248,1249,1251,Below,mm",
+        "2026-W01,002,0007,C,B,00018,00012,2026-01-04T23:30:00-08:00,1252.125,1249,1251,Above,mm",
+    ]
+
+
+def test_recheck_markdown_uses_selected_iso_week_and_lists_run_details_once(
+    tmp_path, recheck_exports
+):
+    output = tmp_path / "recheck.md"
+    result = run_report(
+        *recheck_exports, output, "--date-column", "timestamp", "--week", "2026-W01", "--recheck"
+    )
+
+    assert result.returncode == 0, result.stderr
+    headline, destination = result.stdout.splitlines()
+    assert headline == "2 of 4 readings outside limits (1 below, 1 above) in 2026-W01."
+    assert destination.startswith("Wrote ") and Path(destination.removeprefix("Wrote ")) == output
+    document = output.read_text(encoding="utf-8")
+    assert document.startswith(headline + "\n")
+    assert "rolling.csv" in document and "limits.csv" in document and document.count(" mm") == 1
+    table = [line for line in document.splitlines() if line.startswith("|")]
+    assert len(table) == 4 and "| Unit |" not in table[0]
+    assert "| 00009 | 2025-12-29 | 1248 | 1249 | 1251 | Below |" in table[2]
+    assert "| 00012 | 2026-01-04T23:30:00-08:00 | 1252.125 | 1249 | 1251 | Above |" in table[3]
+
+
+def test_ranking_only_models_readings_in_requested_iso_week(tmp_path, recheck_exports):
+    raw, specs = recheck_exports
+    specs.write_text("PartNo,SpecRev,LSL_mm,USL_mm\n0007,C,1249,1251\n", encoding="utf-8")
+    output = tmp_path / "rank.csv"
+    result = run_report(raw, specs, output, "--date-column", "timestamp", "--week", "2026-W01")
+
+    assert result.returncode == 0, result.stderr
+    assert result.stdout.startswith("Highest predicted total: 2026-W01 / 002 / 0007 / C,")
+    _, [row] = read_report(output)
+    values = [1248, 1249, 1251, 1252.125]
+    center, sd = statistics.mean(values), statistics.stdev(values)
+    expected_ppm = 1e6 * (ndtr((1249 - center) / sd) + ndtr((center - 1251) / sd))
+    assert row["Sample count"] == "4" and row["Observed total"] == "2"
+    assert float(row["Predicted total (PPM)"]) == pytest.approx(expected_ppm, rel=1e-10)
+
+
+def test_recheck_writes_header_when_all_readings_in_week_are_within_limits(
+    tmp_path, recheck_exports
+):
+    output = tmp_path / "recheck.csv"
+    result = run_report(
+        *recheck_exports, output, "--date-column", "timestamp", "--week", "2026-W02", "--recheck"
+    )
+
+    assert result.returncode == 0, result.stderr
+    assert (
+        result.stdout.splitlines()[0]
+        == "0 of 1 readings outside limits (0 below, 0 above) in 2026-W02."
+    )
+    headings, rows = read_report(output)
+    assert "SerialNo" in headings and not rows
+
+
+def test_recheck_keeps_shift_once_when_it_is_also_a_group_key(tmp_path, recheck_exports):
+    output = tmp_path / "recheck.csv"
+    result = run_report(
+        *recheck_exports,
+        output,
+        "--date-column",
+        "timestamp",
+        "--recheck",
+        "--group-by",
+        "Machine",
+        "PartNo",
+        "SpecRev",
+        "Shift",
+    )
+
+    assert result.returncode == 0, result.stderr
+    headings, rows = read_report(output)
+    assert [name for name in headings if name.casefold() == "shift"] == ["Shift"]
+    assert [row["Shift"] for row in rows] == ["A", "A", "B"]
+
+
+@pytest.mark.parametrize(
+    ("options", "diagnostic"),
+    [
+        (("--recheck",), "--date-column"),
+        (("--week", "2026-W01"), "--date-column"),
+        (("--date-column", "timestamp", "--week", "2026-W1"), "YYYY-Www"),
+        (("--date-column", "timestamp", "--week", "2025-W53"), "YYYY-Www"),
+        (("--date-column", "timestamp", "--week", "2026-W03"), "column 'TIMEstamp'"),
+    ],
+)
+def test_week_and_recheck_reject_invalid_requests(tmp_path, recheck_exports, options, diagnostic):
+    output = tmp_path / "report.csv"
+    result = run_report(*recheck_exports, output, *options)
+
+    assert result.returncode == 2 and not result.stdout
+    assert diagnostic in result.stderr
+    assert not output.exists()
+
+
+def test_recheck_rejects_missing_serial_on_an_outside_reading(tmp_path, recheck_exports):
+    raw, specs = recheck_exports
+    raw.write_text(
+        raw.read_text(encoding="utf-8-sig").replace(",00009,", ",,"), encoding="utf-8-sig"
+    )
+    output = tmp_path / "recheck.csv"
+    output.write_text("earlier report\n", encoding="utf-8")
+    result = run_report(
+        raw, specs, output, "--date-column", "timestamp", "--week", "2026-W01", "--recheck"
+    )
+
+    assert result.returncode == 2 and not result.stdout
+    assert "rolling.csv" in result.stderr and "line 3, column 'SerialNo'" in result.stderr
+    assert "enter a key value" in result.stderr
+    assert output.read_text(encoding="utf-8") == "earlier report\n"

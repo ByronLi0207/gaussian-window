@@ -1,6 +1,8 @@
-"""Summarize unscreened measurements and write a ranked inspection report."""
+"""Write ranked inspection reports and out-of-spec recheck lists."""
 
 import csv
+from collections.abc import Iterator
+from contextlib import contextmanager
 from dataclasses import dataclass
 from decimal import Decimal
 from pathlib import Path
@@ -31,6 +33,9 @@ _SHORT_HEADINGS = {
 }
 _MARKDOWN_FIELDS = (*_SHORT_HEADINGS, "Predicted total (PPM)", "Ppk")
 REPORT_HEADERS = frozenset(name.casefold() for name in (*CSV_FIELDS, *_MARKDOWN_FIELDS))
+TRACE_KEYS = ("Shift", "WorkOrder", "SerialNo")
+RECHECK_FIELDS = ("Timestamp", "Reading", "Lower limit", "Upper limit", "Outside limit")
+RECHECK_HEADERS = frozenset(name.casefold() for name in ("Week", *RECHECK_FIELDS, "Unit"))
 _MARKDOWN_ESCAPES = str.maketrans(
     {character: f"&#{ord(character)};" for character in "&<>\\|`*_[]"} | {"\n": " ", "\r": " "}
 )
@@ -171,27 +176,66 @@ def _csv_report(destination: IO[str], keys: tuple[str, ...], rows: list[ReportRo
         writer.writerow([*row.key, *(cells[index] for index in columns)])
 
 
-def write_report(output: Path, keys: tuple[str, ...], rows: list[ReportRow]) -> str:
-    rows.sort(key=lambda row: row.prediction.total_ppm if row.prediction else -1, reverse=True)
-    markdown = output.suffix.casefold() == ".md"
+@contextmanager
+def _report_destination(output: Path) -> Iterator[IO[str]]:
     temporary_path = None
     try:
         with NamedTemporaryFile(
             mode="w",
-            encoding="utf-8" if markdown else "utf-8-sig",
+            encoding="utf-8" if output.suffix.casefold() == ".md" else "utf-8-sig",
             newline="",
             dir=output.parent,
             delete=False,
         ) as destination:
             temporary_path = Path(destination.name)
-            if markdown:
-                _markdown_report(destination.file, keys, rows)
-            else:
-                _csv_report(destination.file, keys, rows)
+            yield destination.file
         temporary_path.replace(output)
     finally:
         if temporary_path is not None:
             temporary_path.unlink(missing_ok=True)
+
+
+def write_recheck(
+    output: Path,
+    keys: tuple[str, ...],
+    rows: list[tuple[object, ...]],
+    *,
+    count: int,
+    unit: str,
+    week: str | None,
+    source_files: tuple[str, str],
+) -> str:
+    below = sum(row[-1] == "Below" for row in rows)
+    above = len(rows) - below
+    scope = f" in {week}" if week is not None else ""
+    conclusion = (
+        f"{len(rows)} of {count} readings outside limits ({below} below, {above} above){scope}."
+    )
+    header = (*keys, *RECHECK_FIELDS)
+    with _report_destination(output) as destination:
+        if output.suffix.casefold() == ".md":
+            readings, specs = (name.translate(_MARKDOWN_ESCAPES) for name in source_files)
+            destination.write(
+                f"{conclusion}\n\nReadings and limits in {unit.translate(_MARKDOWN_ESCAPES)}.\n\n"
+            )
+            destination.write(f"Readings from {readings}. Limits from {specs}.\n\n")
+            destination.write(_markdown_row(header))
+            destination.write(_markdown_row(("---",) * len(header)))
+            destination.writelines(_markdown_row(row) for row in rows)
+        else:
+            writer = csv.writer(destination)
+            writer.writerow((*header, "Unit"))
+            writer.writerows((*row, unit) for row in rows)
+    return conclusion
+
+
+def write_report(output: Path, keys: tuple[str, ...], rows: list[ReportRow]) -> str:
+    rows.sort(key=lambda row: row.prediction.total_ppm if row.prediction else -1, reverse=True)
+    with _report_destination(output) as destination:
+        if output.suffix.casefold() == ".md":
+            _markdown_report(destination, keys, rows)
+        else:
+            _csv_report(destination, keys, rows)
 
     first = rows[0]
     model = first.prediction

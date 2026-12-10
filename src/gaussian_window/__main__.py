@@ -10,7 +10,7 @@ import sys
 import tempfile
 from collections.abc import Iterator
 from contextlib import contextmanager
-from datetime import datetime
+from datetime import date, datetime
 from decimal import Decimal
 from itertools import combinations
 from pathlib import Path
@@ -21,10 +21,13 @@ from ._measurement_report import (
     CSV_FIELDS,
     PPM_FIELDS,
     PREDICTION_FIELDS,
+    RECHECK_HEADERS,
     REPORT_HEADERS,
+    TRACE_KEYS,
     Prediction,
     ReportRow,
     summarize_group,
+    write_recheck,
     write_report,
 )
 
@@ -326,6 +329,19 @@ def _week(cell: str, line: int, column: str) -> str:
     return f"{year:04d}-W{week:02d}"
 
 
+def _iso_week(value: str) -> str:
+    if re.fullmatch(r"[0-9]{4}-W[0-9]{2}", value):
+        try:
+            date.fromisocalendar(int(value[:4]), int(value[-2:]), 1)
+        except ValueError:
+            pass
+        else:
+            return value
+    raise argparse.ArgumentTypeError(
+        f"{value!r}: use a valid ISO week in YYYY-Www form, like 2026-W49."
+    )
+
+
 def _read_specs(
     path: Path, spec_keys: list[str], lower: str, upper: str
 ) -> dict[tuple[str, ...], tuple[Decimal, Decimal]]:
@@ -353,11 +369,11 @@ def _read_specs(
     return specs
 
 
-def _raw_report(
-    args: argparse.Namespace, lower: str, upper: str
-) -> tuple[tuple[str, ...], list[ReportRow]]:
+def _write_raw_report(args: argparse.Namespace, lower: str, upper: str, output: Path) -> str:
     specs = _read_specs(args.specs, args.spec_key, lower, upper)
     groups: dict[tuple[str, ...], tuple[tuple[Decimal, Decimal], list[Decimal]]] = {}
+    rechecks: list[tuple[object, ...]] = []
+    count = 0
     with _export_records(args.csv_file) as (line, header, rows):
         selected = [*args.group_by, args.value_column]
         if args.date_column is not None:
@@ -368,6 +384,20 @@ def _raw_report(
         date_column = indices[-1] if args.date_column is not None else None
         keys = tuple(header[index] for index in key_columns)
         reserved = REPORT_HEADERS if date_column is None else REPORT_HEADERS | {"week"}
+        trace_columns: list[int] = []
+        trace_keys: tuple[str, ...] = ()
+        if args.recheck:
+            reserved = RECHECK_HEADERS
+            traces = _export_columns(header, line, list(TRACE_KEYS))
+            for label, index in zip(TRACE_KEYS, traces, strict=True):
+                if index in (value_column, date_column):
+                    raise ValueError(
+                        f"line {line}, column {header[index]!r}: {label} identifies the part. "
+                        "Use a different header for the reading or date."
+                    )
+                if index not in key_columns:
+                    trace_keys += (label,)
+                    trace_columns.append(index)
         for key_name in keys:
             if key_name.casefold() in reserved:
                 raise ValueError(
@@ -378,6 +408,12 @@ def _raw_report(
         spec_columns = [by_name[name.strip().casefold()] for name in args.spec_key]
         spec_label = ", ".join(header[index] for index in spec_columns)
         for row_line, row in rows:
+            timestamp = row[date_column] if date_column is not None else ""
+            week = (
+                _week(timestamp, row_line, header[date_column]) if date_column is not None else ""
+            )
+            if args.week is not None and week != args.week:
+                continue
             key = _group_key(row, row_line, header, key_columns)
             spec_key = tuple(row[index] for index in spec_columns)
             if spec_key not in specs:
@@ -385,22 +421,47 @@ def _raw_report(
                     f"line {row_line}, column {spec_label!r}: no specification for {spec_key!r}. "
                     "Add a matching row to the specification CSV or correct the key."
                 )
-            if date_column is not None:
-                key = (_week(row[date_column], row_line, header[date_column]), *key)
+            if week:
+                key = (week, *key)
             value = _decimal_value(row[value_column], row_line, header[value_column])
-            if key not in groups:
-                groups[key] = specs[spec_key], []
-            groups[key][1].append(value)
-        if not groups:
+            count += 1
+            if args.recheck:
+                low, high = specs[spec_key]
+                if value < low or value > high:
+                    trace = _group_key(row, row_line, header, trace_columns)
+                    side = "Below" if value < low else "Above"
+                    rechecks.append((*key, *trace, timestamp, value, low, high, side))
+            else:
+                if key not in groups:
+                    groups[key] = specs[spec_key], []
+                groups[key][1].append(value)
+        if count == 0:
+            if args.week is not None and date_column is not None:
+                raise ValueError(
+                    f"line {line}, column {header[date_column]!r}: no readings in {args.week}. "
+                    "Choose an ISO week covered by this CSV."
+                )
             raise ValueError(
                 f"line {line}, column {header[value_column]!r}: add at least one measurement row."
             )
+    unit = args.unit.strip()
+    if args.recheck:
+        group_headings = tuple(name.strip() for name in args.group_by)
+        return write_recheck(
+            output,
+            ("Week", *group_headings, *trace_keys),
+            rechecks,
+            count=count,
+            unit=unit,
+            week=args.week,
+            source_files=(args.csv_file.name, args.specs.name),
+        )
     if date_column is not None:
         keys = ("Week", *keys)
-    return keys, [
-        summarize_group(key, args.unit.strip(), limits, values)
-        for key, (limits, values) in groups.items()
+    reports = [
+        summarize_group(key, unit, limits, values) for key, (limits, values) in groups.items()
     ]
+    return write_report(output, keys, reports)
 
 
 def _scored_row(key: tuple[str, ...], fields: dict[str, str], line: int) -> ReportRow:
@@ -482,8 +543,16 @@ def _measurement_command(args: argparse.Namespace) -> int:
         }
         output = args.output
         suffix = output.suffix.casefold() if output is not None else ""
-        if args.specs is None and (any(raw_options.values()) or args.date_column is not None):
+        if args.specs is None and (
+            any(raw_options.values())
+            or args.date_column is not None
+            or args.week is not None
+            or args.recheck
+        ):
             raise ValueError("Use --specs to score raw measurements.")
+        if args.date_column is None and (args.week is not None or args.recheck):
+            flag = "--recheck" if args.recheck else "--week"
+            raise ValueError(f"Use --date-column with {flag}.")
         for flag, value in (
             ("--quality", args.quality),
             ("--details", args.details),
@@ -504,6 +573,7 @@ def _measurement_command(args: argparse.Namespace) -> int:
                     "Use --specs for raw scoring, or --output with .md for a scored CSV."
                 )
             keys, rows = _scored_report(args.csv_file)
+            conclusion = write_report(output, keys, rows)
         else:
             for flag, value in raw_options.items():
                 if not value or (isinstance(value, str) and not value.strip()):
@@ -516,8 +586,7 @@ def _measurement_command(args: argparse.Namespace) -> int:
             for name, options in (("lower", lower), ("upper", upper)):
                 if len({option.strip().casefold() for option in options}) > 1:
                     raise ValueError(f"Choose one header for --{name}-column.")
-            keys, rows = _raw_report(args, lower[0], upper[0])
-        conclusion = write_report(output, keys, rows)
+            conclusion = _write_raw_report(args, lower[0], upper[0], output)
     except (OSError, ValueError) as exc:
         print(f"gaussian-window: {exc}", file=sys.stderr)
         return 2
@@ -579,12 +648,20 @@ def main() -> int:
     )
     parser.add_argument("--value-column", metavar="HEADER", help="header for the measured values")
     parser.add_argument("--date-column", metavar="HEADER", help="group the dates by ISO week")
+    parser.add_argument(
+        "--week", type=_iso_week, metavar="YYYY-Www", help="include only this ISO week"
+    )
+    parser.add_argument(
+        "--recheck",
+        action="store_true",
+        help="list out-of-spec readings for recheck instead of ranking groups",
+    )
     parser.add_argument("--unit", help="measurement unit shared by the values and limits")
     parser.add_argument(
         "--output", type=Path, metavar="FILE", help="write the measurement report to .csv or .md"
     )
     args = parser.parse_args()
-    if any(
+    if args.recheck or any(
         getattr(args, option) is not None
         for option in (
             "specs",
@@ -592,6 +669,7 @@ def main() -> int:
             "spec_key",
             "value_column",
             "date_column",
+            "week",
             "unit",
             "output",
         )
