@@ -488,11 +488,30 @@ def test_recheck_markdown_uses_selected_iso_week_and_lists_run_details_once(
     assert destination.startswith("Wrote ") and Path(destination.removeprefix("Wrote ")) == output
     document = output.read_text(encoding="utf-8")
     assert document.startswith(headline + "\n")
+    assert document.count("2026-W01") == 1
     assert "rolling.csv" in document and "limits.csv" in document and document.count(" mm") == 1
     table = [line for line in document.splitlines() if line.startswith("|")]
-    assert len(table) == 4 and "| Unit |" not in table[0]
+    assert len(table) == 4 and all(line.count("|") == 12 for line in table)
+    assert table[0].startswith("| Machine |") and "| Unit |" not in table[0]
     assert "| 00009 | 2025-12-29 | 1248 | 1249 | 1251 | Below |" in table[2]
     assert "| 00012 | 2026-01-04T23:30:00-08:00 | 1252.125 | 1249 | 1251 | Above |" in table[3]
+
+
+def test_recheck_markdown_keeps_week_keys_without_a_week_filter(tmp_path, recheck_exports):
+    output = tmp_path / "recheck.md"
+    result = run_report(*recheck_exports, output, "--date-column", "timestamp", "--recheck")
+
+    assert result.returncode == 0, result.stderr
+    document = output.read_text(encoding="utf-8")
+    table = [line for line in document.splitlines() if line.startswith("|")]
+    assert len(table) == 5 and all(line.count("|") == 13 for line in table)
+    assert [line.split("|")[1].strip() for line in table] == [
+        "Week",
+        "---",
+        "2025-W52",
+        "2026-W01",
+        "2026-W01",
+    ]
 
 
 def test_ranking_only_models_readings_in_requested_iso_week(tmp_path, recheck_exports):

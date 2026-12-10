@@ -214,14 +214,16 @@ def write_recheck(
     header = (*keys, *RECHECK_FIELDS)
     with _report_destination(output) as destination:
         if output.suffix.casefold() == ".md":
+            first_column = 1 if week is not None else 0
+            markdown_header = header[first_column:]
             readings, specs = (name.translate(_MARKDOWN_ESCAPES) for name in source_files)
             destination.write(
                 f"{conclusion}\n\nReadings and limits in {unit.translate(_MARKDOWN_ESCAPES)}.\n\n"
             )
             destination.write(f"Readings from {readings}. Limits from {specs}.\n\n")
-            destination.write(_markdown_row(header))
-            destination.write(_markdown_row(("---",) * len(header)))
-            destination.writelines(_markdown_row(row) for row in rows)
+            destination.write(_markdown_row(markdown_header))
+            destination.write(_markdown_row(("---",) * len(markdown_header)))
+            destination.writelines(_markdown_row(row[first_column:]) for row in rows)
         else:
             writer = csv.writer(destination)
             writer.writerow((*header, "Unit"))

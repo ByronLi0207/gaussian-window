@@ -147,8 +147,6 @@ gaussian-window examples/gage-rolling.csv --specs examples/gage-rolling-specs.cs
 Wrote shaft-recheck.csv
 ```
 
-The first row is from work order `WO-49071B` on shift B.
-
 ```csv
 Week,Machine,PartNo,SpecRev,Shift,WorkOrder,SerialNo,Timestamp,Reading,Lower limit,Upper limit,Outside limit,Unit
 2026-W49,CNC-07,A-250,F,B,WO-49071B,07-00111,2026-11-30T14:17:00,25.057,24.950,25.050,Above,mm
@@ -156,7 +154,7 @@ Week,Machine,PartNo,SpecRev,Shift,WorkOrder,SerialNo,Timestamp,Reading,Lower lim
 
 Set `--date-column` and include `Shift`, `WorkOrder` and `SerialNo` in the readings file. The list uses your `--group-by` names and keeps the original key values and timestamps. Rows follow input order. Readings on either limit are within spec. A week with readings all within spec produces a CSV header with no data rows. If the selected week has no readings, check the dates or pick a different week.
 
-Use `--output shaft-recheck.md` for a Markdown table with the unit and source file names above it. Omit `--week` to list readings for all weeks in the input.
+Use `--output shaft-recheck.md` for a Markdown table with the unit, source file names and any selected week above it. Omit `--week` to list all weeks and keep `Week` as a table column. The CSV always includes `Week`.
 
 To rank the same week, remove `--recheck` and use `--output shaft-week.md` in the command above. The first terminal line gives the highest predicted rate for that week.
 
