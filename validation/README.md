@@ -6,7 +6,7 @@ From the checkout, `make all` uses the locked Python environment, verifies the b
 
 `make all-native` provisions and requires all recorded native comparisons on the benchmark configuration, Apple Silicon with CPython 3.13, R 4.5.2, and a C compiler. It uses a project-local R library and the pinned native wheel and Java artifacts. The native setup needs network access the first time. The native run writes the extended comparisons and preserves their accuracy and benchmark tables under `validation/native/`. A subsequent `make all` restores the portable figures and browser data. On other configurations the portable run checks the package, SciPy, and scaled adaptive quadrature. [Native setup](setup_native.py) · [Native wheel lock](requirements-native-macos-arm64.txt) · [Python lock](../uv.lock)
 
-Run `make checks` for tests, lint, and type checking. Run `make build` to build and check the source distribution and wheel. The full validation run is manual. Timing results and figures can vary with the machine and fonts.
+Run `make checks` for tests, lint, and type checking. Run `make build` to build and check the source distribution and wheel. Run `make figures` to redraw the figures from the saved tables. The full validation run is manual. Timing results and figures can vary with the machine and fonts.
 
 ## Matched-input accuracy
 

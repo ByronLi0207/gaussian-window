@@ -6,7 +6,7 @@ How to score inspection limits from a CSV, use the browser and Python examples, 
 
 Supply four columns in measurement units. `lower` and `upper` are the specification limits. `loc` and `scale` are the process mean and positive standard deviation. Estimate them from representative measurements taken before screening. Check that the process is stable and the normal model fits those measurements. Estimates from accepted parts alone can misstate yield. [NIST process capability handbook](https://www.itl.nist.gov/div898/handbook/pmc/section1/pmc16.htm)
 
-Header matching ignores case and surrounding spaces. If an input header matches a result header, rename the input header or choose a prefix that avoids the match. A prefix on its own selects the three quality columns. Add `--details` to include the conditional statistics too. [Report columns and example](#get-a-quality-report)
+Header matching ignores case and surrounding spaces. Use a different header for each role and choose one header per column option. If an input header matches a result header, rename the input header or choose a prefix that avoids the match. A prefix on its own selects the three quality columns. Add `--details` to include the conditional statistics too. [Report columns and example](#get-a-quality-report)
 
 Use UTF-8. A BOM, CRLF and blank lines are accepted. Use a period as the decimal point, as in `0.125`. Use commas only to group thousands in the integer part. The first group has one to three digits and starts with a nonzero digit. Each later group has three digits, as in `"1,250.00"`. Quote any field that contains a comma.
 
@@ -57,6 +57,19 @@ gaussian-window examples/inspection-windows.csv --details
 ```sh
 gaussian-window examples/inspection-windows.csv --details --prefix gw_
 ```
+
+Use `--prefix model_` to label the estimates in a batch handoff.
+
+```sh
+gaussian-window examples/inspection-windows.csv --quality --prefix model_
+```
+
+```csv
+lot,Lower,Upper,Loc,Scale,model_yield_pct,model_below_ppm,model_above_ppm
+SH-18,"1,250.390","1,250.395","1,250.00",0.125,0.011540950544391576,999095.7448001802,788.8456943759683
+```
+
+For SH-18, the normal model estimates 0.01154% within spec, about 999,096 PPM below spec and 789 PPM above spec. These estimates use the supplied process mean and standard deviation and assume a stable normal process.
 
 ## Map your CSV headers
 
@@ -155,14 +168,4 @@ The [CSV command](../README.md#score-inspection-limits-from-a-csv) also accepts 
 
 ## Reproduction
 
-Run these commands from the checkout on a POSIX host with Python 3.13, uv, Node.js 22 or later, and Make. If the install environment is active, run `deactivate` first. For the native comparisons, use Apple Silicon macOS, CPython 3.13, R 4.5.2 and a C compiler. The first native run needs network access. [Validation guide](../validation/README.md#reproduction)
-
-| Task | Command |
-| --- | --- |
-| Rebuild the portable comparisons, figures and browser data | `make all` |
-| Add the native R, Torch and Java comparisons on the benchmark platform | `make all-native` |
-| Redraw the figures from the saved tables | `make figures` |
-| Run tests, lint and type checks | `make checks` |
-| Build and check the wheel and source distribution | `make build` |
-
-The native run saves comparison tables under `validation/native/`. Run `make all` to restore the portable figures and browser data. Timing results and figures can vary with the machine and fonts.
+Follow the [validation guide](../validation/README.md#reproduction) to rerun the comparisons and rebuild the browser data and figures.

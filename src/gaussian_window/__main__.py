@@ -9,6 +9,8 @@ import shutil
 import sys
 import tempfile
 from collections.abc import Iterator
+from decimal import Decimal
+from itertools import combinations
 from pathlib import Path
 from typing import TextIO
 
@@ -18,6 +20,8 @@ _REQUIRED = ("lower", "upper", "loc", "scale")
 _OUTPUT = ("mean", "variance", "log_mass")
 _QUALITY = ("yield_pct", "below_ppm", "above_ppm")
 _BOUNDS = ("lower", "upper")
+_COORDINATES = ("lower", "upper", "loc")
+_GAP_REL_TOL = 1e-8
 _GROUPED = re.compile(r"[+-]?[1-9][0-9]{0,2}(?:,[0-9]{3})+(?:\.[0-9]*)?(?:[eE][+-]?[0-9]+)?")
 _INFINITIES = {"inf", "+inf", "-inf", "infinity", "+infinity", "-infinity"}
 
@@ -49,7 +53,7 @@ def _records(source: TextIO) -> Iterator[tuple[int, list[str]]]:
 
 
 def _columns(
-    header: list[str], line: int, input_names: dict[str, str], output_names: tuple[str, ...]
+    header: list[str], line: int, mappings: dict[str, list[str]], output_names: tuple[str, ...]
 ) -> dict[str, int]:
     indices: dict[str, int] = {}
     output = {name.strip().casefold(): name for name in output_names}
@@ -69,13 +73,29 @@ def _columns(
             )
         indices[column] = index
     mapped: dict[str, int] = {}
-    for role, name in input_names.items():
+    roles_by_column: dict[str, str] = {}
+    for role, names in mappings.items():
+        name = names[0] if names else role
         column = name.strip().casefold()
+        for other in names[1:]:
+            if other.strip().casefold() != column:
+                raise ValueError(
+                    f"line {line}, column {name!r}: --{role}-column received conflicting headers "
+                    f"{name!r} and {other!r}. Choose one header for --{role}-column."
+                )
         if column not in indices:
             raise ValueError(
                 f"line {line}, column {name!r}: missing required column. "
                 f"Add that header or use --{role}-column with an existing header."
             )
+        if column in roles_by_column:
+            previous = roles_by_column[column]
+            label = header[indices[column]].strip()
+            raise ValueError(
+                f"line {line}, column {label!r}: --{previous}-column and --{role}-column "
+                "select the same column. Use a different header for each role."
+            )
+        roles_by_column[column] = role
         mapped[role] = indices[column]
     return mapped
 
@@ -104,10 +124,51 @@ def _number(cell: str, line: int, column: str, *, allow_infinity: bool) -> float
     return value
 
 
+def _center_limits(
+    values: tuple[float, float, float],
+    cells: dict[str, str],
+    labels: dict[str, str],
+    line: int,
+) -> tuple[tuple[float, float, float], Decimal | None]:
+    # Use the original float path when endpoint rounding is small relative to every gap.
+    close_pairs = [
+        (i, j)
+        for i, j in combinations(range(3), 2)
+        if math.isfinite(values[i])
+        and math.isfinite(values[j])
+        and abs(values[j] - values[i])
+        <= max(math.ulp(values[i]), math.ulp(values[j])) / _GAP_REL_TOL
+    ]
+    if not close_pairs:
+        return values, None
+    exact = [
+        Decimal(cells[role].replace(",", "")) if value else Decimal.from_float(value)
+        for role, value in zip(_COORDINATES, values, strict=True)
+    ]
+    if all(
+        math.isclose(values[j] - values[i], float(exact[j] - exact[i]), rel_tol=_GAP_REL_TOL)
+        for i, j in close_pairs
+    ):
+        return values, None
+
+    # Center at the middle coordinate so both adjacent gaps survive conversion to float.
+    origin = sorted(exact)[1]
+    shifted = []
+    for role, value in zip(_COORDINATES, exact, strict=True):
+        offset = float(value - origin)
+        if value.is_finite() and not math.isfinite(offset):
+            raise ValueError(
+                f"line {line}, column {labels[role]!r}: recentered value is out of range. "
+                "Use larger measurement units for the limits, mean and standard deviation."
+            )
+        shifted.append(offset)
+    return (shifted[0], shifted[1], shifted[2]), origin
+
+
 def _process(
     source: TextIO,
     destination: TextIO,
-    input_names: dict[str, str],
+    mappings: dict[str, list[str]],
     *,
     prefix: str,
     quality: bool,
@@ -117,7 +178,7 @@ def _process(
     line, header = next(records, (1, []))
     fields = (_QUALITY if quality else ()) + (_OUTPUT if details else ())
     output_names = tuple(prefix + field for field in fields)
-    indices = _columns(header, line, input_names, output_names)
+    indices = _columns(header, line, mappings, output_names)
     labels = {role: header[index].strip() for role, index in indices.items()}
     writer = csv.writer(destination)
     writer.writerow([*header, *output_names])
@@ -134,10 +195,12 @@ def _process(
                 f"line {line}, column {len(header) + 1}: unexpected field. "
                 "Match the number of fields in the header and quote fields containing commas."
             )
+        cells = {role: row[index] for role, index in indices.items()}
         lower, upper, loc, scale = (
-            _number(row[indices[role]], line, labels[role], allow_infinity=role in _BOUNDS)
+            _number(cells[role], line, labels[role], allow_infinity=role in _BOUNDS)
             for role in _REQUIRED
         )
+        (lower, upper, loc), origin = _center_limits((lower, upper, loc), cells, labels, line)
         if lower >= upper:
             raise ValueError(
                 f"line {line}, column {labels['upper']!r}: "
@@ -158,6 +221,9 @@ def _process(
                 "Use larger measurement units for the limits, mean and standard deviation."
             )
         scores = inspection_quality(lower, upper, loc, scale, moments[2]) if quality else ()
+        if details and origin is not None:
+            mean, variance, log_mass = moments
+            moments = float(origin + Decimal.from_float(mean)), variance, log_mass
         writer.writerow([*row, *scores, *(moments if details else ())])
 
 
@@ -186,7 +252,10 @@ def main() -> int:
     )
     for role in _REQUIRED:
         parser.add_argument(
-            f"--{role}-column", metavar="HEADER", help=f"input header for {role} (default: {role})"
+            f"--{role}-column",
+            action="append",
+            metavar="HEADER",
+            help=f"input header for {role} (default: {role})",
         )
     parser.add_argument(
         "--prefix",
@@ -196,10 +265,8 @@ def main() -> int:
         ),
     )
     args = parser.parse_args()
-    mappings = {role: getattr(args, f"{role}_column") for role in _REQUIRED}
-    input_names = {role: role if name is None else name for role, name in mappings.items()}
-    quality = args.quality or args.details or args.prefix is not None
-    quality = quality or any(name is not None for name in mappings.values())
+    mappings = {role: getattr(args, f"{role}_column") or [] for role in _REQUIRED}
+    quality = args.quality or args.details or args.prefix is not None or any(mappings.values())
     try:
         with (
             args.csv_file.open(encoding="utf-8-sig", newline="") as source,
@@ -210,7 +277,7 @@ def main() -> int:
             _process(
                 source,
                 destination,
-                input_names,
+                mappings,
                 prefix=args.prefix or "",
                 quality=quality,
                 details=args.details or not quality,

@@ -135,9 +135,10 @@ def test_quality_csv_rejects_a_prefixed_output_collision(tmp_path):
     assert "--details" in diagnostic
 
 
-def test_quality_csv_rejects_a_decimal_comma(tmp_path):
+@pytest.mark.parametrize("cell", ["0,125", "01,250", "1,25", "12,34,567", "1,2500"])
+def test_quality_csv_rejects_malformed_thousands_groups(tmp_path, cell):
     path = tmp_path / "comma.csv"
-    path.write_text('lower,upper,loc,scale\n9,11,10,"0,125"\n', encoding="utf-8")
+    path.write_text(f'lower,upper,loc,scale\n9,11,10,"{cell}"\n', encoding="utf-8")
 
     result = run_csv(path, "--quality")
 
@@ -146,6 +147,8 @@ def test_quality_csv_rejects_a_decimal_comma(tmp_path):
     assert path.name in diagnostic
     assert "Use a decimal point" in diagnostic
     assert "0.125" in diagnostic
+    assert "no leading zero" in diagnostic
+    assert "groups of three digits" in diagnostic
 
 
 @pytest.mark.parametrize(
@@ -177,6 +180,114 @@ def test_quality_csv_explains_how_to_fix_a_missing_mapped_header(tmp_path):
     diagnostic = result.stderr.decode("utf-8")
     assert path.name in diagnostic
     assert "--loc-column" in diagnostic
+
+
+def test_quality_csv_rejects_conflicting_values_for_a_mapping_option(tmp_path):
+    path = tmp_path / "dup.csv"
+    path.write_text("Lot,lower,upper,loc,scale,target\nB-22,9,11,10,0.125,11.5\n", encoding="utf-8")
+
+    result = run_csv(path, "--quality", "--loc-column", "loc", "--loc-column", "target")
+
+    assert_csv_error(result, 1, "loc")
+    diagnostic = result.stderr.decode("utf-8")
+    assert path.name in diagnostic
+    assert "--loc-column" in diagnostic
+    assert "'loc' and 'target'" in diagnostic
+    assert "Choose one header" in diagnostic
+
+
+def test_quality_csv_rejects_a_column_mapped_to_two_roles(tmp_path):
+    path = tmp_path / "dup.csv"
+    path.write_text("Lot,lower,upper,loc,scale,target\nB-22,9,11,10,0.125,11.5\n", encoding="utf-8")
+
+    result = run_csv(path, "--quality", "--loc-column", "lower")
+
+    assert_csv_error(result, 1, "lower")
+    diagnostic = result.stderr.decode("utf-8")
+    assert path.name in diagnostic
+    assert "--lower-column" in diagnostic
+    assert "--loc-column" in diagnostic
+    assert "Use a different header for each role" in diagnostic
+
+
+def test_quality_csv_accepts_equivalent_values_for_a_mapping_option(tmp_path):
+    path = tmp_path / "dup.csv"
+    path.write_text("Lot,lower,upper,loc,scale,target\nB-22,9,11,10,0.125,11.5\n", encoding="utf-8")
+
+    expected = run_csv(path, "--quality", "--loc-column", "loc")
+    result = run_csv(path, "--quality", "--loc-column", "loc", "--loc-column", " LOC ")
+
+    assert result.returncode == expected.returncode == 0
+    assert result.stdout == expected.stdout
+    assert result.stderr == b""
+
+
+@pytest.mark.parametrize(
+    ("grouped", "expected"),
+    [
+        ("1,250", 1250.0),
+        ("12,480", 12480.0),
+        ("1,250.5", 1250.5),
+        ("+123,456", 123456.0),
+        ("-1,250,000.5", -1250000.5),
+    ],
+)
+def test_csv_reads_quoted_thousands_groups(tmp_path, grouped, expected):
+    path = tmp_path / "grouped.csv"
+    path.write_text(f'lower,upper,loc,scale\n-inf,inf,"{grouped}",1\n', encoding="utf-8")
+
+    result = run_csv(path)
+
+    assert result.returncode == 0, result.stderr.decode("utf-8")
+    assert result.stderr == b""
+    _, row = csv.reader(io.StringIO(result.stdout.decode("utf-8"), newline=""))
+    assert row[:4] == ["-inf", "inf", grouped, "1"]
+    assert float(row[4]) == expected
+
+
+def test_quality_csv_is_invariant_to_a_large_common_origin(tmp_path):
+    path = tmp_path / "epoch-ns.csv"
+    path.write_text(
+        "Lot,Unit,lower,upper,loc,scale\n"
+        "SSR-12,ns,1699999999999999870,1700000000000000130,1700000000000000000,50\n"
+        "SSR-12-centered,ns,-130,130,0,50\n",
+        encoding="utf-8",
+    )
+
+    result = run_csv(path, "--quality")
+
+    assert result.returncode == 0, result.stderr.decode("utf-8")
+    _, epoch, centered = csv.reader(io.StringIO(result.stdout.decode("utf-8"), newline=""))
+    assert epoch[:6] == [
+        "SSR-12",
+        "ns",
+        "1699999999999999870",
+        "1700000000000000130",
+        "1700000000000000000",
+        "50",
+    ]
+    assert epoch[6:] == centered[6:]
+    tail = math.erfc(2.6 / math.sqrt(2)) / 2
+    assert list(map(float, epoch[6:])) == pytest.approx(
+        [100 * (1 - 2 * tail), 1e6 * tail, 1e6 * tail], rel=1e-14
+    )
+
+
+def test_csv_details_keep_a_one_sided_offset_at_a_large_common_origin(tmp_path):
+    path = tmp_path / "shifted.csv"
+    path.write_text(
+        "lower,upper,loc,scale\n1.00000000000000000025e18,inf,1e18,0.125\n0.25,inf,0,0.125\n",
+        encoding="utf-8",
+    )
+
+    result = run_csv(path, "--details")
+
+    assert result.returncode == 0, result.stderr.decode("utf-8")
+    _, shifted, centered = csv.reader(io.StringIO(result.stdout.decode("utf-8"), newline=""))
+    assert shifted[:4] == ["1.00000000000000000025e18", "inf", "1e18", "0.125"]
+    assert shifted[4:7] == centered[4:7]
+    assert float(shifted[7]) == 1e18 + float(centered[7])
+    assert shifted[8:] == centered[8:]
 
 
 def test_quality_csv_scores_match_high_precision_normal_probabilities(tmp_path):

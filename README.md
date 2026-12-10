@@ -12,7 +12,12 @@ The package requires Python 3.11 or newer and installs NumPy.
 pip install git+https://github.com/ByronLi0207/gaussian-window
 ```
 
-The example CSV, the browser calculator and the validation materials are in the repository. Clone it to use them.
+Clone the repository to get the example CSV, browser calculator and validation materials.
+
+```sh
+git clone https://github.com/ByronLi0207/gaussian-window.git
+cd gaussian-window
+```
 
 ## Score inspection limits from a CSV
 
@@ -55,7 +60,7 @@ Run the shell examples with repository paths from the checkout. The Python secti
 - Use measurement units for all four values. Use `-inf` or `inf` for an open lower or upper bound.
 - Use UTF-8 and quote fields containing commas. A BOM, CRLF and blank lines are accepted.
 - Use a period as the decimal point, as in `0.125`. Use commas only to group thousands in the integer part, as in `"1,250.00"`.
-- Header matching ignores case and surrounding spaces. Each row needs all four values.
+- Header matching ignores case and surrounding spaces. Use a different header for each role. Each row needs all four values.
 - On invalid input the command exits with status 2 and writes no CSV. Row errors identify the file, line and column.
 
 ## Assumptions and limits
