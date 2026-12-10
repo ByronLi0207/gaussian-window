@@ -21,7 +21,6 @@ ARTIFACTS = (
     "validation/domain_cases.csv",
     "validation/endpoint_sensitivity.csv",
     "validation/figures/accuracy_atlas.png",
-    "validation/figures/cover.png",
     "validation/figures/inference.png",
     "validation/fixed_order_calibration.csv",
     "validation/hard_window_coverage.csv",

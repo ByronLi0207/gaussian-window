@@ -1,4 +1,4 @@
-"""Render the README figure, portfolio cover, and inference figure from frozen results."""
+"""Render the README figure and the inference figure from frozen results."""
 
 from __future__ import annotations
 
@@ -12,7 +12,7 @@ from matplotlib.ticker import NullLocator
 
 HERE = Path(__file__).resolve().parent
 OUTPUT = HERE / "figures"
-CREDIT = "ByronLi0207/gaussian-window"
+CREDIT = None
 
 
 def read_table(name: str) -> list[dict[str, str]]:
@@ -31,14 +31,10 @@ def accuracy_atlas() -> None:
     ceiling = float(row["variance_ceiling"])
     reference = float(row["reference_variance"])
     package = float(row["package_variance"])
-    ratio_millions = round(scipy / ceiling / 1e6)
     fig, ax = new_figure(
-        title=f"The legacy SciPy moment call returned a variance about {ratio_millions} million times the ceiling.",
-        subtitle=(
-            f"Conditional variance on [{float(row['a']):g}, {row['b']}] "
-            "using matched binary64 endpoints"
-        ),
-        height_px=1000,
+        title="",
+        subtitle="",
+        height_px=760,
         title_chars=53,
     )
 
@@ -93,83 +89,10 @@ def accuracy_atlas() -> None:
     ax.set_xlabel("Variance (log scale)", color=COLORS["dek"], family=SANS, fontsize=9.5)
     finish(
         fig,
-        note="The ceiling is the squared window width divided by four.",
-        source="validation/accuracy.csv",
-        credit=CREDIT,
+        note=None,
+        source=None,
+        credit=None,
         path=OUTPUT / "accuracy_atlas.png",
-    )
-
-
-def portfolio_cover() -> None:
-    summary = json.loads((HERE / "summary.json").read_text(encoding="utf-8"))
-    counts = summary["grid_impossible_variances"]
-    breakdown = summary["grid_variance_failure_breakdown"]
-    total = summary["input_grid_cases"]
-    fig, ax = new_figure(
-        title=f"The legacy SciPy call returned {counts['scipy']} impossible variances.",
-        subtitle=f"Windows with impossible conditional variances out of {total} matched stress windows",
-        height_px=960,
-        title_chars=49,
-    )
-    rows = [("SciPy truncnorm.stats", "scipy")]
-    if counts.get("scipy_truncate") is not None:
-        rows.append(("SciPy stats.truncate", "scipy_truncate"))
-    rows.append(("Gaussian Window", "package"))
-    for index, (_, method) in enumerate(rows):
-        values = breakdown[method]
-        above = values["above_ceiling"]
-        other = values["nonpositive"] + values["nonfinite"]
-        if above:
-            ax.barh(index, above, color=COLORS["dek"], height=0.67)
-            ax.text(
-                above / 2,
-                index,
-                f"{above} above",
-                color="white",
-                family=SANS,
-                fontsize=11.4,
-                va="center",
-                ha="center",
-            )
-        if other:
-            ax.barh(index, other, left=above, color=COLORS["neutral"], height=0.67)
-            label = "other" if values["nonfinite"] else "nonpositive"
-            ax.text(
-                above + other / 2,
-                index,
-                f"{other} {label}",
-                color=COLORS["ink"],
-                family=SANS,
-                fontsize=11.4,
-                va="center",
-                ha="center",
-            )
-        if not (above or other):
-            ax.scatter(0, index, s=26, color=COLORS["main"], zorder=3, clip_on=False)
-            ax.text(
-                1.3,
-                index,
-                "0",
-                color=COLORS["main"],
-                family=SANS,
-                fontsize=13,
-                fontweight="bold",
-                va="center",
-            )
-    ax.set_yticks(range(len(rows)), [name for name, _ in rows])
-    ax.set_xlim(0, total)
-    ax.set_ylim(len(rows) - 0.5, -0.5)
-    ax.set_xticks([])
-    style_axes(ax, grid_axis=None)
-    ax.axvline(0, color=COLORS["grid"], lw=0.7, zorder=0)
-    ax.tick_params(axis="y", labelsize=12, colors=COLORS["ink"], pad=10)
-    finish(
-        fig,
-        note="The ceiling is width squared divided by four. Zero is marked with a dot.",
-        source="validation/summary.json",
-        credit=CREDIT,
-        path=OUTPUT / "cover.png",
-        footer_size=11.8,
     )
 
 
@@ -370,9 +293,8 @@ def inference_figure() -> None:
 def main() -> None:
     OUTPUT.mkdir(exist_ok=True)
     accuracy_atlas()
-    portfolio_cover()
     inference_figure()
-    print("Rendered validation/figures/accuracy_atlas.png, cover.png and inference.png")
+    print("Rendered validation/figures/accuracy_atlas.png and inference.png")
 
 
 if __name__ == "__main__":

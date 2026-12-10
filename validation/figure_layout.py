@@ -64,7 +64,7 @@ def new_figure(
 
 
 def finish(fig, note, source, credit, path, *, footer_size=10.4):
-    """Add the note/source block and the credit line, then save."""
+    """Add the optional note, source and credit lines, then save."""
     L = fig._layout
     u = L["u"]
     # keep long category labels inside the left margin
@@ -75,7 +75,7 @@ def finish(fig, note, source, credit, path, *, footer_size=10.4):
     if overflow > 0:
         pos = ax.get_position()
         ax.set_position([pos.x0 + overflow, pos.y0, pos.width - overflow, pos.height])
-    note_lines = note.splitlines()
+    note_lines = note.splitlines() if note else []
     line_fraction = footer_size * u / (72 * fig.get_figheight())
     footer_step = max(0.026, 1.2 * line_fraction)
     source_top = max(0.092, 0.052 + 1.25 * line_fraction)
@@ -91,24 +91,26 @@ def finish(fig, note, source, credit, path, *, footer_size=10.4):
             va="top",
         )
         y -= footer_step
-    fig.text(
-        L["left"],
-        y,
-        "Source: " + source,
-        fontsize=footer_size * u,
-        color=COLORS["dek"],
-        family=SANS,
-        va="top",
-    )
-    fig.text(
-        L["left"],
-        0.052,
-        credit,
-        fontsize=8.8 * u,
-        fontweight="bold",
-        color=COLORS["ink"],
-        family=SANS,
-        va="top",
-    )
+    if source:
+        fig.text(
+            L["left"],
+            y,
+            "Source: " + source,
+            fontsize=footer_size * u,
+            color=COLORS["dek"],
+            family=SANS,
+            va="top",
+        )
+    if credit:
+        fig.text(
+            L["left"],
+            0.052,
+            credit,
+            fontsize=8.8 * u,
+            fontweight="bold",
+            color=COLORS["ink"],
+            family=SANS,
+            va="top",
+        )
     fig.savefig(path, dpi=fig.dpi, facecolor="white")
     plt.close(fig)

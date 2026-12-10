@@ -43,7 +43,7 @@ packages = ["src/gaussian_window"]
 
 [tool.hatch.build.targets.sdist]
 include = [
-    "/src", "/README.md", "/LICENSE", "/CHANGELOG.md", "/CITATION.cff", "/tests",
+    "/src", "/README.md", "/LICENSE", "/tests",
     "/docs", "/paper", "/validation", "/uv.lock", "/Makefile", "/.python-version",
 ]
 
