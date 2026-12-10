@@ -2,11 +2,13 @@
 
 How to score inspection limits from a CSV, use the browser and Python examples, and reproduce the validation runs.
 
+Install the package and run these examples from the root of the cloned repository. [Installation](../README.md#install) · [Wafer thickness case](case-furnace.md#estimate-yield)
+
 ## Prepare a CSV
 
 Supply four columns in measurement units. `lower` and `upper` are the specification limits. `loc` and `scale` are the process mean and positive standard deviation. Estimate them from representative measurements taken before screening. Check that the process is stable and the normal model fits those measurements. Estimates from accepted parts alone can misstate yield. [NIST process capability handbook](https://www.itl.nist.gov/div898/handbook/pmc/section1/pmc16.htm)
 
-Header matching ignores case and surrounding spaces. Use a different header for each role and choose one header per column option. If an input header matches a result header, rename the input header or choose a prefix that avoids the match. A prefix on its own selects the three quality columns. Add `--details` to include the conditional statistics too. [Report columns and example](#get-a-quality-report)
+Header matching ignores case and surrounding spaces. Use a different header for each role and choose one header per column option. If an input header matches a result header, rename the input header or choose a prefix that avoids the match. [Prefix example](#prefix-result-headers)
 
 Use UTF-8. A BOM, CRLF and blank lines are accepted. Use a period as the decimal point, as in `0.125`. Use commas only to group thousands in the integer part. The first group has one to three digits and starts with a nonzero digit. Each later group has three digits, as in `"1,250.00"`. Quote any field that contains a comma.
 
@@ -40,16 +42,36 @@ Use `--quality` with the standard headers, or select your export headers with th
 gaussian-window examples/inspection-windows.csv --quality
 ```
 
+The [main example](../README.md#score-inspection-limits-from-a-csv) shows the output.
+
+### Add conditional moments
+
 Use `--details` to include `mean`, `variance` and `log_mass` after the three quality columns. Small rates can appear in scientific notation. Values below the floating-point range may round to zero.
 
 ```sh
 gaussian-window examples/inspection-windows.csv --details
 ```
 
+```csv
+lot,Lower,Upper,Loc,Scale,yield_pct,below_ppm,above_ppm,mean,variance,log_mass
+SH-17,"1,249.50","1,250.50","1,250.00",0.125,99.99366575163337,31.671241833119957,31.671241833119957,1250.0,0.015608270162069907,-6.334448988607816e-05
+SH-18,"1,250.390","1,250.395","1,250.00",0.125,0.011540950544391576,999095.7448001802,788.8456943759683,1250.39244768321,2.0815802358421605e-06,-9.067023837751126
+SH-19,"1,249.70",inf,"1,250.00",0.125,99.18024640753957,8197.535924604279,0.0,1250.0028224534503,0.014770297721396451,-0.008231320482321551
+```
+
+### Prefix result headers
+
 `--prefix gw_` on its own selects `gw_yield_pct`, `gw_below_ppm` and `gw_above_ppm`. Combine it with `--details` to include `gw_mean`, `gw_variance` and `gw_log_mass`. The prefix applies to every result header and includes any separator you supply.
 
 ```sh
 gaussian-window examples/inspection-windows.csv --details --prefix gw_
+```
+
+The header and the SH-18 row show the renamed columns.
+
+```csv
+lot,Lower,Upper,Loc,Scale,gw_yield_pct,gw_below_ppm,gw_above_ppm,gw_mean,gw_variance,gw_log_mass
+SH-18,"1,250.390","1,250.395","1,250.00",0.125,0.011540950544391576,999095.7448001802,788.8456943759683,1250.39244768321,2.0815802358421605e-06,-9.067023837751126
 ```
 
 Use `--prefix model_` to label the estimates in a batch handoff.
@@ -83,6 +105,14 @@ F24-019,"1,245.00",inf,"1,246.50",0.500,g,99.86501019683699,1349.8980316300956,0
 ```
 
 ## Report raw gage readings
+
+Check the available options with `gaussian-window --help`. The help includes these report options.
+
+```text
+  --specs CSV           specification table for raw data
+  --group-by HEADER [HEADER ...]
+                        measurement headers that identify a group
+```
 
 Build a weekly shaft diameter report from 36 example readings taken before inspection sorting. Run from the checkout. [Synthetic gage export](../examples/gage-export.csv) · [Synthetic drawing limits](../examples/shaft-specs.csv)
 
@@ -165,17 +195,30 @@ Wrote shaft-week.md
 
 ## Use the browser calculator
 
-Open `docs/index.html` from the checkout and use the calculator at the top. Run `open docs/index.html` on macOS. Use the CSV command for wide or open-ended intervals. [Calculator source](index.html)
+Open `docs/index.html` from the checkout. [Calculator source](index.html)
+
+```sh
+open docs/index.html
+```
+
+On macOS this opens your browser. The calculator shows these results for the default window, from `40` to `40.000001`.
+
+| Result | Value |
+| --- | --- |
+| Log interval mass | `-814.7344690936271` |
+| Conditional mean | `40.000000499996666` |
+| Conditional variance | `8.333333290587094e-14` |
+
+Use the CSV command for wide or open-ended intervals.
 
 ## Compute moments in Python
 
-```python
-from gaussian_window import window_moments
+```sh
+python -c 'from gaussian_window import window_moments; print(window_moments(40, 40.000001))'
+```
 
-m = window_moments(40, 40.000001)
-print(m.mean)       # 40.000000499996666
-print(m.variance)   # 8.333333290587095e-14
-print(m.log_mass)   # -814.7344690936271
+```text
+WindowMoments(mean=40.000000499996666, mean_u=0.49999666666663356, variance=8.333333290587095e-14, variance_u=0.08333333332666383, log_variance=-30.115927770846096, log_mass=-814.7344690936271, order=4, log_density_drop=4.0000000399009706e-05, variance_quadrature_rel_bound=5.3335468305457646e-15, variance_quadrature_abs_bound=4.444622335989222e-28, log_variance_quadrature_rel_bound=-32.86475993141289, log_variance_quadrature_abs_bound=-62.98068770225899)
 ```
 
 Here the variance cannot exceed one quarter of the squared interval width, about 2.5e-13. On this input, SciPy 1.18.1's `scipy.stats.truncnorm.stats` returned 7.73e-06. [Variance comparison figure](../validation/README.md#matched-input-accuracy)
@@ -191,19 +234,14 @@ On a synthetic stress grid of 81 narrow intervals, `scipy.stats.truncnorm.stats`
 The functions accept broadcastable real inputs and evaluate them in binary64. Both endpoints must be finite and distinct, and the drop from the highest to the lowest log density on each window must be at most one. Inputs with masked values raise `ValueError`.
 
 ```python
-from gaussian_window import window_moments, window_moments_from_width
+from gaussian_window import window_moments
 
 batch = window_moments([5.0, 40.0], [5.00001, 40.000001], rtol=1e-12)
 print(batch.mean_u, batch.variance, batch.order)
-
-# Keep the conceptual width when a separate upper endpoint would round to a.
-window = window_moments_from_width(40.0, 1e-16)
-print(window.log_mass, window.log_variance)
 ```
 
 ```text
 [0.49999583 0.49999667] [8.33333333e-12 8.33333329e-14] 4
--837.7603000211094 -76.16762962559747
 ```
 
 | Output | Meaning |
@@ -217,14 +255,37 @@ print(window.log_mass, window.log_variance)
 
 `rtol` is a positive relative variance quadrature target at most one. The package searches up to 64 nodes for a common batch order and checks borderline comparisons on the critical windows using exact binary64 inputs. Pass `order=` to study a fixed rule even when it exceeds the requested error budget. Scalar calls return scalar fields, and array calls return fields with the broadcast shape. Unsupported windows raise `ValueError`. For a nonstandard normal, first standardize the endpoints (or anchor and width), then map the conditional mean and variance back with the location and scale. Use the standardized log mass directly.
 
+### Set a tolerance or a fixed order
+
+```sh
+python -c 'from gaussian_window import window_moments; print(window_moments(5, 5.00001, rtol=1e-12))'
+python -c 'from gaussian_window import window_moments; print(window_moments(5, 5.00001, order=4))'
+```
+
+Both commands print the same result for this window. The tolerance selects order `4`.
+
+```text
+WindowMoments(mean=5.000004999958333, mean_u=0.499995833329167, variance=8.333333331632918e-12, variance_u=0.0833333333226388, log_variance=-25.51075757993251, log_mass=-24.93188899812526, order=4, log_density_drop=5.000004999810711e-05, variance_quadrature_rel_bound=1.0417218763952553e-14, variance_quadrature_abs_bound=8.681015634855749e-26, log_variance_quadrature_rel_bound=-32.19531630746146, log_variance_quadrature_abs_bound=-57.70607388739397)
+```
+
+### Use an explicit width
+
+Pass the width directly when adding it to the lower bound would round back to that bound.
+
+```sh
+python -c 'from gaussian_window import window_moments_from_width; print(window_moments_from_width(40.0, 1e-16))'
+```
+
+```text
+WindowMoments(mean=40.0, mean_u=0.49999999999999967, variance=8.33333333333333e-34, variance_u=0.08333333333333331, log_variance=-76.16762962559747, log_mass=-837.7603000211094, order=2, log_density_drop=4e-15, variance_quadrature_rel_bound=7.999999999999997e-15, variance_quadrature_abs_bound=6.666666666666656e-48, log_variance_quadrature_rel_bound=-32.45933485323085, log_variance_quadrature_abs_bound=-108.62696447882831)
+```
+
 ### Log mass ratios with a common anchor
 
 Use this API when the individual log masses are so large in magnitude that subtracting them loses the difference.
 
-```python
-from gaussian_window import window_log_mass_ratio_from_width
-
-print(window_log_mass_ratio_from_width(1e8, 1.1e-9, 1e-9))
+```sh
+python -c 'from gaussian_window import window_log_mass_ratio_from_width; print(window_log_mass_ratio_from_width(1e8, 1.1e-9, 1e-9))'
 ```
 
 ```text

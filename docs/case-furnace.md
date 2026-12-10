@@ -43,9 +43,19 @@ PY
 
 ## Estimate yield
 
+With the package installed, run this from the root of the cloned repository to use the bundled CSV.
+
+```sh
+gaussian-window examples/furnace-input.csv --quality
+```
+
+If you prepared the CSV in a separate directory, run this there.
+
 ```sh
 gaussian-window furnace-input.csv --quality
 ```
+
+Both commands produce the same output.
 
 ```csv
 unit,n,lower,upper,loc,scale,yield_pct,below_ppm,above_ppm
