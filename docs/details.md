@@ -88,6 +88,53 @@ F24-018,"1,245.00","1,255.00","1,253.25",0.850,g,98.0244426611219,1.423015188799
 F24-019,"1,245.00",inf,"1,246.50",0.500,g,99.86501019683699,1349.8980316300956,0.0
 ```
 
+## Report raw gage readings
+
+Build a weekly shaft diameter report from 36 example readings taken before inspection sorting. Run from the checkout. [Synthetic gage export](../examples/gage-export.csv) · [Synthetic drawing limits](../examples/shaft-specs.csv)
+
+```sh
+gaussian-window examples/gage-export.csv --specs examples/shaft-specs.csv \
+  --group-by Machine PartNo SpecRev --spec-key PartNo SpecRev \
+  --value-column OD_mm --date-column MeasuredAt --unit mm \
+  --lower-column LSL_mm --upper-column USL_mm --output shaft-week.csv
+```
+
+```text
+Highest predicted total: 2026-W49 / LATHE-03 / SFT-25 / C, 130660 PPM (mostly below the lower limit).
+Wrote shaft-week.csv
+```
+
+The header and first row of `shaft-week.csv` appear below.
+
+```csv
+Week,Machine,PartNo,SpecRev,Unit,Lower limit,Upper limit,Sample count,Mean,Sample SD,Observed below,Observed above,Observed total,Predicted below (PPM),Predicted above (PPM),Predicted total (PPM),Ppk
+2026-W49,LATHE-03,SFT-25,C,mm,24.950,25.050,12,24.9684166667,0.0163954446741,2,0,2,130659.406709,0.324599056488,130659.731308,0.374426495342
+```
+
+Each row covers one machine, part and drawing revision for the ISO week. Use one row in the limits CSV per `--spec-key`. The specification keys must also be in `--group-by`. The command matches header names without regard to case or surrounding spaces. It matches key values exactly and carries the group keys into the report.
+
+Use the same unit for readings and limits. Use UTF-8, decimal points and quoted thousands separators. Blank lines are accepted. The date column accepts ISO dates and timestamps, or dates such as `12/02/2026` and `2026/12/02` with an optional time such as `15:25:00`. Omit `--date-column` to pool all dates within each group.
+
+The CSV includes the observed counts, limits, unit, sample mean and sample standard deviation. Readings on either limit are within spec. Predicted PPM uses a normal model fitted with the sample mean and sample standard deviation. Ppk is the smaller of `(mean - lower limit) / (3 × sample SD)` and `(upper limit - mean) / (3 × sample SD)`. Check process stability and normal fit before acting on the ranks.
+
+A group with one reading has a blank sample standard deviation. A group of identical readings has a zero sample standard deviation. Both retain observed counts and have blank PPM and Ppk cells. These groups follow groups with predictions.
+
+Both formats sort by predicted total PPM, highest first. To keep leading zeros in identifiers, import the CSV into Excel and set the key columns to Text.
+
+Make a table you can paste into a weekly report from the scored CSV.
+
+```sh
+gaussian-window shaft-week.csv --output shaft-week.md
+```
+
+| Week | Machine | PartNo | SpecRev | Unit | Lower limit | Upper limit | Observed out of spec (below, above) | Predicted below (PPM) | Predicted above (PPM) | Predicted total (PPM) | Ppk |
+| --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- |
+| 2026-W49 | LATHE-03 | SFT-25 | C | mm | 24.950 | 25.050 | 2/12 (2, 0) | 130659 | 0.324599 | 130660 | 0.374 |
+| 2026-W49 | LATHE-02 | SFT-25 | C | mm | 24.950 | 25.050 | 1/12 (0, 1) | 1.68507e-14 | 106468 | 106468 | 0.415 |
+| 2026-W49 | LATHE-01 | SFT-25 | C | mm | 24.950 | 25.050 | 0/12 (0, 0) | 93.4011 | 93.4011 | 186.802 | 1.25 |
+
+You can also write the table directly from the two input files. Use `--output shaft-week.md` in the first command.
+
 ## Use the browser calculator
 
 Open `docs/index.html` from the checkout and use the calculator at the top. Run `open docs/index.html` on macOS. Use the CSV command for wide or open-ended intervals. [Calculator source](index.html)

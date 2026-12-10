@@ -1,0 +1,327 @@
+import csv
+import html
+import math
+import subprocess
+import sys
+
+import pytest
+from scipy.special import ndtr
+
+
+def run_cli(*options):
+    return subprocess.run(
+        [sys.executable, "-m", "gaussian_window", *map(str, options)],
+        capture_output=True,
+        check=False,
+        text=True,
+        encoding="utf-8",
+    )
+
+
+def run_report(raw, specs, output, *options):
+    return run_cli(
+        raw,
+        "--specs",
+        specs,
+        "--group-by",
+        "Machine",
+        "PartNo",
+        "SpecRev",
+        "--spec-key",
+        "PartNo",
+        "SpecRev",
+        "--value-column",
+        "OD_mm",
+        "--unit",
+        "mm",
+        "--lower-column",
+        "LSL_mm",
+        "--upper-column",
+        "USL_mm",
+        "--output",
+        output,
+        *options,
+    )
+
+
+@pytest.fixture
+def exports(tmp_path):
+    raw = tmp_path / "gage-export.csv"
+    raw.write_bytes(
+        (
+            "\ufeff measuredAT , Machine ,PartNo,SpecRev,OD_MM\r\n"
+            '2026-01-02,002,0007,D,"1,249"\r\n'
+            '2026-01-03,002,0007,D,"1,250"\r\n'
+            '2026-01-04,002,0007,D,"1,251"\r\n'
+            '2025-12-29, LATHE-é ,0007,C,"1,248"\r\n'
+            '12/30/2025 08:05:00, LATHE-é ,0007,C,"1,249"\r\n'
+            "\r\n"
+            '2025/12/31 22:30:00, LATHE-é ,0007,C,"1,250"\r\n'
+            '2026-01-04T23:30:00-08:00, LATHE-é ,0007,C,"1,251"\r\n'
+            '2026-01-04,AB,0007,C,"1,252"\r\n'
+            '2026-01-04,AB,0007,C,"1,252"\r\n'
+            '2026-01-04,SINGLE,0007,C,"1,253"\r\n'
+            '2025-12-28,002,0007,D,"1,250"\r\n'
+        ).encode("utf-8")
+    )
+    specs = tmp_path / "drawing-specs.csv"
+    specs.write_text(
+        'specREV, partno ,USL_mm, LSL_MM\nD,0007,"1,253","1,247"\nC,0007,"1,252","1,249"\n',
+        encoding="utf-8",
+    )
+    return raw, specs
+
+
+def read_report(path):
+    with path.open(encoding="utf-8-sig", newline="") as stream:
+        rows = csv.DictReader(stream)
+        return rows.fieldnames, list(rows)
+
+
+def test_measurement_csv_joins_by_revision_and_checks_observed_and_normal_tails(tmp_path, exports):
+    output = tmp_path / "shaft-week.csv"
+    result = run_report(*exports, output, "--date-column", "MeasuredAt")
+
+    assert result.returncode == 0, result.stderr
+    assert not result.stderr
+    headline, destination = result.stdout.splitlines()
+    assert "LATHE-é" in headline and "below" in headline and "PPM" in headline
+    assert destination == f"Wrote {output}"
+    assert output.read_bytes().startswith(b"\xef\xbb\xbf")
+    headings, rows = read_report(output)
+    assert headings == [
+        "Week",
+        "Machine",
+        "PartNo",
+        "SpecRev",
+        "Unit",
+        "Lower limit",
+        "Upper limit",
+        "Sample count",
+        "Mean",
+        "Sample SD",
+        "Observed below",
+        "Observed above",
+        "Observed total",
+        "Predicted below (PPM)",
+        "Predicted above (PPM)",
+        "Predicted total (PPM)",
+        "Ppk",
+    ]
+    worst, next_worst, constant, single, other_week = rows
+    assert [row["Machine"] for row in rows] == [" LATHE-é ", "002", "AB", "SINGLE", "002"]
+    assert worst["Week"] == "2026-W01" and other_week["Week"] == "2025-W52"
+    assert [worst[key] for key in ("PartNo", "SpecRev", "Unit")] == ["0007", "C", "mm"]
+    assert [float(worst[key]) for key in ("Lower limit", "Upper limit")] == [1249, 1252]
+    assert [int(worst[key]) for key in ("Sample count", "Observed below", "Observed above")] == [
+        4,
+        1,
+        0,
+    ]
+    assert worst["Observed total"] == "1"
+    # The four offsets from 1249.5 have squared distances 2.25, 0.25, 0.25 and 2.25.
+    sample_sd = math.sqrt(5 / 3)
+    below, above = 1e6 * ndtr(-0.5 / sample_sd), 1e6 * ndtr(-2.5 / sample_sd)
+    expected = [1249.5, sample_sd, below, above, below + above, 0.5 / (3 * sample_sd)]
+    columns = ("Mean", "Sample SD", *headings[-4:])
+    assert [float(worst[key]) for key in columns] == pytest.approx(expected, rel=1e-10)
+    assert next_worst["SpecRev"] == "D" and float(next_worst["Upper limit"]) == 1253
+    assert constant["Sample SD"] and float(constant["Sample SD"]) == 0
+    assert constant["Observed total"] == "0" and single["Observed above"] == "1"
+    assert single["Sample SD"] == ""
+    for row in (constant, single, other_week):
+        assert all(row[key] == "" for key in headings[-4:])
+
+
+def test_measurement_markdown_ranks_and_labels_observed_counts(tmp_path, exports):
+    raw, specs = exports
+    raw.write_text(
+        raw.read_text(encoding="utf-8-sig").replace(" LATHE-é ", "LATHÉ|01"), encoding="utf-8"
+    )
+    output = tmp_path / "weekly.md"
+    result = run_report(raw, specs, output)
+
+    assert result.returncode == 0, result.stderr
+    assert not result.stderr
+    header, rule, worst, runner_up, constant, single = output.read_text(
+        encoding="utf-8"
+    ).splitlines()
+    assert header == (
+        "| Machine | PartNo | SpecRev | Unit | Lower limit | Upper limit | "
+        "Observed out of spec (below, above) | Predicted below (PPM) | "
+        "Predicted above (PPM) | Predicted total (PPM) | Ppk |"
+    )
+    assert rule.count("|") == header.count("|")
+    assert "LATHÉ|01 | 0007 | C | mm" in html.unescape(worst).replace(r"\|", "|")
+    assert worst.count("|") - worst.count(r"\|") == header.count("|")
+    assert "1/4 (1, 0)" in worst and "0/4 (0, 0)" in runner_up
+    assert "0/2 (0, 0)" in constant and "1/1 (0, 1)" in single
+    assert float(worst.split("|")[-3]) > float(runner_up.split("|")[-3])
+
+
+def test_scored_csv_can_be_reranked_as_a_markdown_table(tmp_path, exports):
+    scored = tmp_path / "scored.csv"
+    direct = tmp_path / "direct.md"
+    date = ("--date-column", "MeasuredAt")
+    for path in (scored, direct):
+        result = run_report(*exports, path, *date)
+        assert result.returncode == 0, result.stderr
+    with scored.open(encoding="utf-8-sig", newline="") as stream:
+        header, first, second, *rest = csv.reader(stream)
+    with scored.open("w", encoding="utf-8", newline="") as stream:
+        csv.writer(stream).writerows([header, second, first, *rest])
+
+    output = tmp_path / "weekly.md"
+    result = run_cli(scored, "--output", output)
+
+    assert result.returncode == 0, result.stderr
+    headline, destination = result.stdout.splitlines()
+    assert "LATHE-é" in headline and "below" in headline
+    assert destination == f"Wrote {output}"
+    assert output.read_bytes() == direct.read_bytes()
+
+
+@pytest.mark.parametrize(
+    ("column", "value", "fix"),
+    [
+        pytest.param("Sample count", "0", "positive count", id="zero-count"),
+        pytest.param("Observed below", "0.5", "whole count", id="fractional-count"),
+        pytest.param("Predicted above (PPM)", "-1", "0 to 1000000", id="negative-rate"),
+    ],
+)
+def test_scored_csv_names_invalid_input_cells(tmp_path, exports, column, value, fix):
+    scored = tmp_path / "scored.csv"
+    result = run_report(*exports, scored)
+    assert result.returncode == 0, result.stderr
+    header, rows = read_report(scored)
+    rows[1][column] = value
+    with scored.open("w", encoding="utf-8", newline="") as stream:
+        writer = csv.DictWriter(stream, fieldnames=header)
+        writer.writeheader()
+        writer.writerows(rows)
+
+    output = tmp_path / "invalid.md"
+    result = run_cli(scored, "--output", output)
+
+    assert result.returncode == 2 and not result.stdout
+    assert scored.name in result.stderr and f"line 3, column {column!r}" in result.stderr
+    assert fix in result.stderr
+    assert not output.exists()
+
+
+def test_measurement_report_explains_when_no_group_can_be_modeled(tmp_path, exports):
+    raw, specs = exports
+    raw.write_text("Machine,PartNo,SpecRev,OD_mm\n003,0007,C,1253\n", encoding="utf-8")
+    output = tmp_path / "limited.csv"
+    result = run_report(raw, specs, output)
+
+    assert result.returncode == 0, result.stderr
+    headline, destination = result.stdout.splitlines()
+    assert "predict" in headline.casefold() or "normal" in headline.casefold()
+    assert "highest" not in headline.casefold()
+    assert destination == f"Wrote {output}"
+    headings, [row] = read_report(output)
+    assert "Week" not in headings
+    assert row["Observed above"] == "1" and row["Sample SD"] == ""
+    assert row["Predicted total (PPM)"] == ""
+
+
+def test_measurement_tied_predictions_keep_source_order_and_report_upper_risk(tmp_path, exports):
+    raw, specs = exports
+    raw.write_text(
+        "Machine,PartNo,SpecRev,OD_mm\n"
+        "ABOVE,0007,C,1252.5\n"
+        "BELOW,0007,C,1247.5\n"
+        "ABOVE,0007,C,1253.5\n"
+        "BELOW,0007,C,1248.5\n",
+        encoding="utf-8",
+    )
+    output = tmp_path / "tied.csv"
+    result = run_report(raw, specs, output)
+
+    assert result.returncode == 0, result.stderr
+    headline = result.stdout.splitlines()[0]
+    assert "ABOVE" in headline and "above" in headline
+    _, [above, below] = read_report(output)
+    assert (above["Machine"], below["Machine"]) == ("ABOVE", "BELOW")
+    assert float(above["Predicted total (PPM)"]) == pytest.approx(
+        float(below["Predicted total (PPM)"]), rel=1e-10
+    )
+    assert float(above["Ppk"]) == pytest.approx(-math.sqrt(2) / 3, rel=1e-10)
+
+
+@pytest.mark.parametrize(
+    ("source", "suffix", "column", "fix"),
+    [
+        pytest.param("raw", "2026-02-30,003,0007,C,1250", "MeasuredAt", "date", id="bad-date"),
+        pytest.param("raw", '2026-01-02,003,0007,C,"1,25"', "OD_MM", "decimal", id="bad-number"),
+        pytest.param("raw", "2026-01-02,003,0008,C,1250", "PartNo", "spec", id="unmatched-key"),
+        pytest.param("raw", "2026-01-02,003,0007,C", "OD_MM", "field", id="missing-cell"),
+        pytest.param("specs", "C,0007,1252,1249", "PartNo", "duplicate", id="duplicate-spec"),
+        pytest.param("specs", "C,0008,1248,1252", "USL_mm", "greater", id="inverted-spec"),
+    ],
+)
+def test_measurement_reports_bad_export_location_and_preserves_existing_report(
+    tmp_path, exports, source, suffix, column, fix
+):
+    raw, specs = exports
+    bad_input = raw if source == "raw" else specs
+    original = bad_input.read_bytes()
+    bad_line = len(original.splitlines()) + 1
+    bad_input.write_bytes(original + f"{suffix}\n".encode())
+    output = tmp_path / "existing.csv"
+    output.write_bytes(b"earlier,report\n")
+
+    result = run_report(raw, specs, output, "--date-column", "MeasuredAt")
+
+    assert result.returncode == 2
+    assert not result.stdout
+    diagnostic = result.stderr.casefold()
+    assert bad_input.name in diagnostic and f"line {bad_line}, column " in diagnostic
+    assert column.casefold() in diagnostic and fix in diagnostic
+    assert output.read_bytes() == b"earlier,report\n"
+
+
+@pytest.mark.parametrize(
+    ("contents", "column", "fix"),
+    [
+        pytest.param("Machine,PartNo,SpecRev,X\n", "OD_mm", "header", id="missing-header"),
+        pytest.param("Machine,PartNo,SpecRev,OD_mm\n\n", "OD_mm", "measurement", id="no-data"),
+    ],
+)
+def test_measurement_reports_incomplete_input(tmp_path, exports, contents, column, fix):
+    raw, specs = exports
+    raw.write_text(contents, encoding="utf-8")
+    output = tmp_path / "never-created.csv"
+    result = run_report(raw, specs, output)
+
+    assert result.returncode == 2 and not result.stdout
+    diagnostic = result.stderr.casefold()
+    assert raw.name in diagnostic and "line " in diagnostic and "column" in diagnostic
+    assert column.casefold() in diagnostic and fix in diagnostic
+    assert not output.exists()
+
+
+@pytest.mark.parametrize(
+    ("options", "output_name", "diagnostic"),
+    [
+        pytest.param(("--details",), "report.csv", "--details", id="model-options"),
+        pytest.param(("--spec-key", "SerialNo"), "report.csv", "--group-by", id="incomplete-key"),
+        pytest.param((), "report.txt", ".md", id="unsupported-output"),
+        pytest.param((), "gage-export.csv", "input", id="raw-overwrite"),
+        pytest.param((), "drawing-specs.csv", "input", id="spec-overwrite"),
+    ],
+)
+def test_measurement_report_rejects_invalid_options_and_keeps_inputs(
+    tmp_path, exports, options, output_name, diagnostic
+):
+    raw, specs = exports
+    original = raw.read_bytes(), specs.read_bytes()
+    output = tmp_path / output_name
+    result = run_report(raw, specs, output, *options)
+
+    assert result.returncode == 2 and not result.stdout
+    assert diagnostic in result.stderr.casefold()
+    assert (raw.read_bytes(), specs.read_bytes()) == original
+    if output not in exports:
+        assert not output.exists()

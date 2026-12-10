@@ -1,4 +1,4 @@
-"""Read normal models and inspection limits from a CSV file."""
+"""Score normal models or summarize measured parts from a CSV file."""
 
 import argparse
 import csv
@@ -9,12 +9,22 @@ import shutil
 import sys
 import tempfile
 from collections.abc import Iterator
+from contextlib import contextmanager
+from datetime import datetime
 from decimal import Decimal
 from itertools import combinations
 from pathlib import Path
 from typing import TextIO
 
 from ._inspection import _StandardizedEndpointError, inspection_moments, inspection_quality
+from ._measurement_report import (
+    CSV_FIELDS,
+    REPORT_HEADERS,
+    Prediction,
+    ReportRow,
+    summarize_group,
+    write_report,
+)
 
 _REQUIRED = ("lower", "upper", "loc", "scale")
 _OUTPUT = ("mean", "variance", "log_mass")
@@ -125,6 +135,20 @@ def _number(cell: str, line: int, column: str, *, allow_infinity: bool) -> float
     return value
 
 
+def _check_row(row: list[str], header: list[str], line: int) -> None:
+    if len(row) < len(header):
+        missing_name = header[len(row)].strip()
+        column = repr(missing_name) if missing_name else str(len(row) + 1)
+        raise ValueError(
+            f"line {line}, column {column}: missing field. Match the number of fields in the header."
+        )
+    if len(row) > len(header):
+        raise ValueError(
+            f"line {line}, column {len(header) + 1}: unexpected field. "
+            "Match the number of fields in the header and quote fields containing commas."
+        )
+
+
 def _center_limits(
     values: tuple[float, float, float],
     cells: dict[str, str],
@@ -184,18 +208,7 @@ def _process(
     writer = csv.writer(destination)
     writer.writerow([*header, *output_names])
     for line, row in records:
-        if len(row) < len(header):
-            missing_name = header[len(row)].strip()
-            column = repr(missing_name) if missing_name else str(len(row) + 1)
-            raise ValueError(
-                f"line {line}, column {column}: missing field. "
-                "Match the number of fields in the header."
-            )
-        if len(row) > len(header):
-            raise ValueError(
-                f"line {line}, column {len(header) + 1}: unexpected field. "
-                "Match the number of fields in the header and quote fields containing commas."
-            )
+        _check_row(row, header, line)
         cells = {role: row[index] for role, index in indices.items()}
         lower, upper, loc, scale = (
             _number(cells[role], line, labels[role], allow_infinity=role in _BOUNDS)
@@ -228,12 +241,291 @@ def _process(
         writer.writerow([*row, *scores, *(moments if details else ())])
 
 
+@contextmanager
+def _export_records(path: Path) -> Iterator[tuple[int, list[str], Iterator[tuple[int, list[str]]]]]:
+    try:
+        with path.open(encoding="utf-8-sig", newline="") as source:
+            records = _records(source)
+            line, header = next(records, (1, []))
+            header = [name.strip() for name in header]
+
+            def checked_rows() -> Iterator[tuple[int, list[str]]]:
+                for row_line, row in records:
+                    _check_row(row, header, row_line)
+                    yield row_line, row
+
+            yield line, header, checked_rows()
+    except UnicodeDecodeError as exc:
+        raise ValueError(f"{path}: Save the input as UTF-8.") from exc
+    except ValueError as exc:
+        raise ValueError(f"{path}: {exc}") from exc
+
+
+def _export_columns(header: list[str], line: int, names: list[str]) -> list[int]:
+    indices: dict[str, int] = {}
+    for index, name in enumerate(header):
+        if not name:
+            continue
+        normalized = name.casefold()
+        if normalized in indices:
+            raise ValueError(
+                f"line {line}, column {name!r}: duplicate header. Give each column a unique name."
+            )
+        indices[normalized] = index
+    columns = []
+    for name in names:
+        normalized = name.strip().casefold()
+        if normalized not in indices:
+            raise ValueError(
+                f"line {line}, column {name!r}: missing required column. "
+                "Add the header or select an existing header."
+            )
+        columns.append(indices[normalized])
+    if len(set(columns)) != len(columns):
+        raise ValueError(f"line {line}, column {', '.join(names)!r}: select distinct headers.")
+    return columns
+
+
+def _group_key(row: list[str], line: int, header: list[str], columns: list[int]) -> tuple[str, ...]:
+    for column in columns:
+        if not row[column].strip():
+            raise ValueError(f"line {line}, column {header[column]!r}: enter a key value.")
+    return tuple(row[column] for column in columns)
+
+
+def _decimal_value(cell: str, line: int, column: str) -> Decimal:
+    value = _number(cell, line, column, allow_infinity=False)
+    exact = Decimal(cell.strip().replace(",", ""))
+    if value == 0 and exact != 0:
+        raise ValueError(
+            f"line {line}, column {column!r}: number is too small. Use smaller measurement units."
+        )
+    return exact
+
+
+def _week(cell: str, line: int, column: str) -> str:
+    cell = cell.strip()
+    try:
+        day = datetime.fromisoformat(cell).date()
+    except ValueError:
+        for pattern in ("%m/%d/%Y", "%Y/%m/%d"):
+            for time in ("", " %H:%M", " %H:%M:%S"):
+                try:
+                    day = datetime.strptime(cell, pattern + time).date()
+                except ValueError:
+                    continue
+                year, week, _ = day.isocalendar()
+                return f"{year:04d}-W{week:02d}"
+        raise ValueError(
+            f"line {line}, column {column!r}: invalid date. "
+            "Use an ISO date or timestamp, MM/DD/YYYY, or YYYY/MM/DD."
+        ) from None
+    year, week, _ = day.isocalendar()
+    return f"{year:04d}-W{week:02d}"
+
+
+def _read_specs(
+    path: Path, spec_keys: list[str], lower: str, upper: str
+) -> dict[tuple[str, ...], tuple[Decimal, Decimal]]:
+    specs = {}
+    with _export_records(path) as (line, header, rows):
+        *key_columns, low, high = _export_columns(header, line, [*spec_keys, lower, upper])
+        key_label = ", ".join(header[index] for index in key_columns)
+        for row_line, row in rows:
+            key = _group_key(row, row_line, header, key_columns)
+            if key in specs:
+                raise ValueError(
+                    f"line {row_line}, column {key_label!r}: duplicate specification key {key!r}. "
+                    "Keep one specification row per key."
+                )
+            low_value = _decimal_value(row[low], row_line, header[low])
+            high_value = _decimal_value(row[high], row_line, header[high])
+            if low_value >= high_value:
+                raise ValueError(
+                    f"line {row_line}, column {header[high]!r}: "
+                    f"enter a value greater than {header[low]!r}."
+                )
+            specs[key] = low_value, high_value
+        if not specs:
+            raise ValueError(f"line {line}, column {key_label!r}: add at least one specification.")
+    return specs
+
+
+def _raw_report(
+    args: argparse.Namespace, lower: str, upper: str
+) -> tuple[tuple[str, ...], list[ReportRow]]:
+    specs = _read_specs(args.specs, args.spec_key, lower, upper)
+    groups: dict[tuple[str, ...], tuple[tuple[Decimal, Decimal], list[Decimal]]] = {}
+    with _export_records(args.csv_file) as (line, header, rows):
+        selected = [*args.group_by, args.value_column]
+        if args.date_column is not None:
+            selected.append(args.date_column)
+        indices = _export_columns(header, line, selected)
+        nkeys = len(args.group_by)
+        key_columns, value_column = indices[:nkeys], indices[nkeys]
+        date_column = indices[-1] if args.date_column is not None else None
+        keys = tuple(header[index] for index in key_columns)
+        reserved = REPORT_HEADERS if date_column is None else REPORT_HEADERS | {"week"}
+        for key_name in keys:
+            if key_name.casefold() in reserved:
+                raise ValueError(
+                    f"line {line}, column {key_name!r}: reserved report header. "
+                    "Rename this group column in the input."
+                )
+        by_name = {header[index].casefold(): index for index in key_columns}
+        spec_columns = [by_name[name.strip().casefold()] for name in args.spec_key]
+        spec_label = ", ".join(header[index] for index in spec_columns)
+        for row_line, row in rows:
+            key = _group_key(row, row_line, header, key_columns)
+            spec_key = tuple(row[index] for index in spec_columns)
+            if spec_key not in specs:
+                raise ValueError(
+                    f"line {row_line}, column {spec_label!r}: no specification for {spec_key!r}. "
+                    "Add a matching row to the specification CSV or correct the key."
+                )
+            if date_column is not None:
+                key = (_week(row[date_column], row_line, header[date_column]), *key)
+            value = _decimal_value(row[value_column], row_line, header[value_column])
+            if key not in groups:
+                groups[key] = specs[spec_key], []
+            groups[key][1].append(value)
+        if not groups:
+            raise ValueError(
+                f"line {line}, column {header[value_column]!r}: add at least one measurement row."
+            )
+    if date_column is not None:
+        keys = ("Week", *keys)
+    return keys, [
+        summarize_group(key, args.unit.strip(), limits, values)
+        for key, (limits, values) in groups.items()
+    ]
+
+
+def _scored_row(key: tuple[str, ...], values: list[str], line: int) -> ReportRow:
+    fields = dict(zip(CSV_FIELDS, values, strict=True))
+
+    def number(name: str) -> Decimal:
+        return _decimal_value(fields[name], line, name)
+
+    unit = fields["Unit"].strip()
+    if not unit:
+        raise ValueError(f"line {line}, column 'Unit': enter the measurement unit.")
+    count_names = ("Sample count", "Observed below", "Observed above")
+    count, below, above = counts = tuple(number(name) for name in count_names)
+    for name, value in zip(count_names, counts, strict=True):
+        if value < 0 or value != value.to_integral_value():
+            raise ValueError(f"line {line}, column {name!r}: enter a nonnegative whole count.")
+    if count == 0 or below + above > count:
+        raise ValueError(
+            f"line {line}, column 'Sample count': enter a positive count "
+            "at least as large as the total observed outside the limits."
+        )
+    if number("Observed total") != below + above:
+        raise ValueError(
+            f"line {line}, column 'Observed total': enter the sum of Observed below and Observed above."
+        )
+    ppm_names = CSV_FIELDS[9:12]
+    prediction = None
+    if any(fields[name].strip() for name in (*ppm_names, "Ppk")):
+        below_ppm, above_ppm, total_ppm = rates = tuple(float(number(name)) for name in ppm_names)
+        for name, ppm in zip(ppm_names, rates, strict=True):
+            if not 0 <= ppm <= 1_000_000:
+                raise ValueError(f"line {line}, column {name!r}: enter a rate from 0 to 1000000.")
+        prediction = Prediction(below_ppm, above_ppm, total_ppm, number("Ppk"))
+    return ReportRow(
+        key,
+        unit,
+        number("Lower limit"),
+        number("Upper limit"),
+        int(count),
+        number("Mean"),
+        number("Sample SD") if fields["Sample SD"].strip() else None,
+        int(below),
+        int(above),
+        prediction,
+    )
+
+
+def _scored_report(path: Path) -> tuple[tuple[str, ...], list[ReportRow]]:
+    with _export_records(path) as (line, header, rows):
+        (unit,) = _export_columns(header, line, ["Unit"])
+        keys = tuple(header[:unit])
+        if not keys:
+            raise ValueError(f"line {line}, column 'Unit': put the group keys before Unit.")
+        indices = _export_columns(header, line, [*keys, *CSV_FIELDS])
+        result = [
+            _scored_row(
+                _group_key(row, row_line, header, indices[:unit]),
+                [row[index] for index in indices[unit:]],
+                row_line,
+            )
+            for row_line, row in rows
+        ]
+        if not result:
+            raise ValueError(f"line {line}, column 'Unit': add at least one scored group.")
+    return keys, result
+
+
+def _measurement_command(args: argparse.Namespace) -> int:
+    try:
+        raw_options = {
+            "group-by": args.group_by,
+            "spec-key": args.spec_key,
+            "value-column": args.value_column,
+            "unit": args.unit,
+        }
+        output = args.output
+        suffix = output.suffix.casefold() if output is not None else ""
+        if args.specs is None and (any(raw_options.values()) or args.date_column is not None):
+            raise ValueError("Use --specs to score raw measurements.")
+        for flag, value in (
+            ("--quality", args.quality),
+            ("--details", args.details),
+            ("--loc-column", args.loc_column),
+            ("--scale-column", args.scale_column),
+            ("--prefix", args.prefix is not None),
+        ):
+            if value:
+                raise ValueError(f"Use {flag} without --specs or --output.")
+        if output is None or suffix not in {".csv", ".md"}:
+            raise ValueError("Use --output with a .csv or .md file name.")
+        inputs = [path for path in (args.csv_file, args.specs) if path is not None]
+        if any(output.resolve() == path.resolve() for path in inputs):
+            raise ValueError(f"{output}: choose an output file different from the input files.")
+        if args.specs is None:
+            if suffix != ".md" or args.lower_column or args.upper_column:
+                raise ValueError(
+                    "Use --specs for raw scoring, or --output with .md for a scored CSV."
+                )
+            keys, rows = _scored_report(args.csv_file)
+        else:
+            for flag, value in raw_options.items():
+                if not value or (isinstance(value, str) and not value.strip()):
+                    raise ValueError(f"Use --{flag} with --specs.")
+            group_columns = {name.strip().casefold() for name in args.group_by}
+            if any(name.strip().casefold() not in group_columns for name in args.spec_key):
+                raise ValueError("Include every --spec-key header in --group-by.")
+            lower = args.lower_column or ["lower"]
+            upper = args.upper_column or ["upper"]
+            for name, options in (("lower", lower), ("upper", upper)):
+                if len({option.strip().casefold() for option in options}) > 1:
+                    raise ValueError(f"Choose one header for --{name}-column.")
+            keys, rows = _raw_report(args, lower[0], upper[0])
+        conclusion = write_report(output, keys, rows)
+    except (OSError, ValueError) as exc:
+        print(f"gaussian-window: {exc}", file=sys.stderr)
+        return 2
+    print(conclusion)
+    print(f"Wrote {output}")
+    return 0
+
+
 def main() -> int:
     parser = argparse.ArgumentParser(
         prog="gaussian-window",
         description=(
             "Write a scored CSV to standard output. Use --quality, a column mapping or "
-            "--prefix to show yield and tail PPM."
+            "--prefix to show yield and tail PPM. Use --specs to score raw measurements."
         ),
         epilog="To save the results, run gaussian-window input.csv > scored.csv",
     )
@@ -242,7 +534,8 @@ def main() -> int:
         type=Path,
         help=(
             "CSV with lower and upper limits, plus the process mean (loc) "
-            "and standard deviation (scale) estimated before screening"
+            "and standard deviation (scale) estimated before screening, "
+            "or a raw measurement CSV with --specs"
         ),
     )
     parser.add_argument("--quality", action="store_true", help="append yield and tail PPM columns")
@@ -265,7 +558,35 @@ def main() -> int:
             "Add --details to include prefixed mean, variance and log_mass."
         ),
     )
+    parser.add_argument(
+        "--specs", type=Path, metavar="CSV", help="specification table for raw data"
+    )
+    parser.add_argument(
+        "--group-by", nargs="+", metavar="HEADER", help="measurement headers that identify a group"
+    )
+    parser.add_argument(
+        "--spec-key", nargs="+", metavar="HEADER", help="group headers that match the spec table"
+    )
+    parser.add_argument("--value-column", metavar="HEADER", help="header for the measured values")
+    parser.add_argument("--date-column", metavar="HEADER", help="group the dates by ISO week")
+    parser.add_argument("--unit", help="measurement unit shared by the values and limits")
+    parser.add_argument(
+        "--output", type=Path, metavar="FILE", help="write the measurement report to .csv or .md"
+    )
     args = parser.parse_args()
+    if any(
+        getattr(args, option) is not None
+        for option in (
+            "specs",
+            "group_by",
+            "spec_key",
+            "value_column",
+            "date_column",
+            "unit",
+            "output",
+        )
+    ):
+        return _measurement_command(args)
     mappings = {role: getattr(args, f"{role}_column") or [] for role in _REQUIRED}
     quality = args.quality or args.details or args.prefix is not None or any(mappings.values())
     try:

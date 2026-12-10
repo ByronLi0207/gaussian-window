@@ -42,6 +42,7 @@ Run the shell examples with repository paths from the checkout. The Python secti
 
 | Task | Command | How to use it |
 | --- | --- | --- |
+| Rank machine groups from raw gage readings | `gaussian-window examples/gage-export.csv --specs examples/shaft-specs.csv --group-by Machine PartNo SpecRev --spec-key PartNo SpecRev --value-column OD_mm --date-column MeasuredAt --unit mm --lower-column LSL_mm --upper-column USL_mm --output shaft-week.csv` | [Report raw gage readings](docs/details.md#report-raw-gage-readings) |
 | Estimate yield from measured wafer thicknesses | `gaussian-window examples/furnace-input.csv --quality` | [Furnace oxide thickness case](docs/case-furnace.md) |
 | Save mean, variance and log mass | `gaussian-window examples/inspection-windows.csv > scored.csv` | [Save a scored CSV](docs/details.md#save-a-scored-csv) |
 | Include conditional moments in a quality report | `gaussian-window examples/inspection-windows.csv --details` | [Get a quality report](docs/details.md#get-a-quality-report) |
