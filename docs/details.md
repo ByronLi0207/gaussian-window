@@ -64,6 +64,8 @@ Use `--prefix model_` to label the estimates in a batch handoff.
 gaussian-window examples/inspection-windows.csv --quality --prefix model_
 ```
 
+The header and the SH-18 row of the output:
+
 ```csv
 lot,Lower,Upper,Loc,Scale,model_yield_pct,model_below_ppm,model_above_ppm
 SH-18,"1,250.390","1,250.395","1,250.00",0.125,0.011540950544391576,999095.7448001802,788.8456943759683
