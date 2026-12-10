@@ -10,11 +10,12 @@ export OMP_NUM_THREADS := 1
 export OPENBLAS_NUM_THREADS := 1
 export VECLIB_MAXIMUM_THREADS := 1
 
-RUN := uv run --locked --all-groups --no-sync
+PYTHON_VERSION ?= 3.13
+RUN := uv run --locked --all-groups --no-sync --python "$(PYTHON_VERSION)"
 PY := $(RUN) python
 COMPARATORS ?= --core-only
 
-.PHONY: all all-native deps checks build figures verify-artifacts record-artifacts
+.PHONY: all all-native deps test checks build figures
 
 all: deps
 	$(PY) validation/fetch_weather.py
@@ -23,8 +24,6 @@ all: deps
 	$(PY) validation/inference.py
 	$(PY) validation/demo_parity.py --write-assets
 	$(MAKE) figures
-	$(RUN) pytest -q
-	node --test tests/test_browser_kernel.mjs
 
 figures: deps
 	$(PY) validation/make_figures.py
@@ -37,18 +36,14 @@ all-native: deps
 	cp validation/accuracy.csv validation/summary.json validation/benchmark.csv \
 		validation/benchmark_repetitions.csv validation/benchmark_metadata.json validation/native/
 
-verify-artifacts:
-	python3 validation/artifacts.py
-
-record-artifacts:
-	python3 validation/artifacts.py --write
-
 deps:
 	mkdir -p "$(TMPDIR)" "$(MPLCONFIGDIR)"
-	uv sync --locked --python 3.13 --all-groups
+	uv sync --locked --python "$(PYTHON_VERSION)" --all-groups
 
-checks: deps
+test: deps
 	$(RUN) pytest -q
+
+checks: test
 	node --test tests/test_browser_kernel.mjs
 	$(RUN) ruff check src tests validation
 	$(RUN) ruff format --check src tests

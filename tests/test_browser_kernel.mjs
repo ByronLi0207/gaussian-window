@@ -1,4 +1,5 @@
 import assert from "node:assert/strict";
+import { readFileSync } from "node:fs";
 import { test } from "node:test";
 import "../docs/quadrature-rules.js";
 import "../docs/gaussian-window.js";
@@ -83,4 +84,13 @@ test("natural variance rounds across the least subnormal threshold", () => {
   const previousWidth = 5.499071005120712e-162;
   assert.equal(windowMomentsFromWidth(anchor, previousWidth).variance, 0);
   assert.equal(windowMomentsFromWidth(anchor, width).variance, Number.MIN_VALUE);
+});
+
+test("the browser directs users who enter wide windows to the CSV command", () => {
+  assert.throws(() => windowMoments(-4, 4), /log-density drop/);
+  const page = readFileSync(new URL("../docs/index.html", import.meta.url), "utf8");
+  const besideError = page.match(/id="calc-error"[^>]*><\/p>\s*<p id="calc-range-help"[^>]*>([\s\S]*?)<\/p>/);
+  assert.ok(besideError, "Expected range guidance next to the calculator error");
+  assert.match(besideError[1], /#score-inspection-limits-from-a-csv/);
+  assert.match(besideError[1], /gaussian-window input\.csv &gt; scored\.csv/);
 });

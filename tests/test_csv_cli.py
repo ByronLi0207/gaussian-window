@@ -16,6 +16,20 @@ def run_csv(path: Path) -> subprocess.CompletedProcess[bytes]:
     )
 
 
+def test_csv_help_explains_how_to_save_standard_output():
+    result = subprocess.run(
+        [sys.executable, "-m", "gaussian_window", "--help"],
+        capture_output=True,
+        check=False,
+        text=True,
+    )
+
+    assert result.returncode == 0
+    help_text = " ".join(result.stdout.split())
+    assert "standard output" in help_text
+    assert "gaussian-window input.csv > scored.csv" in help_text
+
+
 def test_csv_preserves_headers_fields_and_record_order(tmp_path):
     path = tmp_path / "input data.csv"
     path.write_bytes(
@@ -81,6 +95,18 @@ def test_csv_reports_missing_required_header(tmp_path):
     path.write_text("\nlower,upper,loc\n-1,1,0\n", encoding="utf-8")
 
     assert_csv_error(run_csv(path), 2, "scale")
+
+
+def test_csv_explains_a_conflict_with_an_output_header(tmp_path):
+    path = tmp_path / "conflicting-header.csv"
+    path.write_text("Lower,Upper,Loc,Scale,Mean\n-1,1,0,1,0\n", encoding="utf-8")
+
+    result = run_csv(path)
+
+    assert_csv_error(result, 1, "Mean")
+    diagnostic = result.stderr.decode("utf-8")
+    assert "The output uses 'mean'" in diagnostic
+    assert "Rename or remove this input column." in diagnostic
 
 
 def test_csv_reports_physical_start_line_for_a_missing_field(tmp_path):

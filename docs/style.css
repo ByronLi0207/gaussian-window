@@ -54,7 +54,7 @@ html { scroll-padding-top: 12px; }
 .equations { margin: 0 0 16px 18px; line-height: 1.65; overflow-wrap: anywhere; }
 section table { width: 100%; }
 section th, section td { padding-right: 10px; }
-#calculator-output td:last-child { overflow-wrap: anywhere; }
+#calculator td:last-child { overflow-wrap: anywhere; }
 #calculator-form { margin-bottom: 18px; }
 #calculator-form select, #calculator-form input, #calculator-form button { font: inherit; }
 .calc-fields { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 13px; margin: 8px 0; }

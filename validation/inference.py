@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import argparse
 import csv
 import json
 import math
@@ -50,8 +51,8 @@ PAIRED_CONTRASTS = (
 )
 
 
-def write_table(name: str, rows: list[dict]) -> None:
-    with (HERE / name).open("w", newline="", encoding="utf-8") as stream:
+def write_table(path: Path, rows: list[dict]) -> None:
+    with path.open("w", newline="", encoding="utf-8") as stream:
         writer = csv.DictWriter(stream, fieldnames=rows[0].keys(), lineterminator="\n")
         writer.writeheader()
         writer.writerows(rows)
@@ -1009,18 +1010,23 @@ def weather_fit(*, selected: bool = False) -> list[dict]:
 
 
 def main() -> None:
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument(
+        "--replications", type=Path, metavar="CSV", help="also save individual simulation results"
+    )
+    args = parser.parse_args()
+
     grid = curvature_grid()
     coverage, replications, contrasts = coverage_rows()
     sensitivity = endpoint_sensitivity(replications)
     weather = weather_fit()
     weather_selected = weather_fit(selected=True)
-    write_table("hard_window_curvature.csv", grid)
-    write_table("hard_window_coverage.csv", coverage)
-    write_table("hard_window_replications.csv", replications)
-    write_table("hard_window_paired.csv", contrasts)
-    write_table("endpoint_sensitivity.csv", sensitivity)
-    write_table("weather_fit.csv", weather)
-    write_table("weather_selected_fit.csv", weather_selected)
+    write_table(HERE / "hard_window_curvature.csv", grid)
+    write_table(HERE / "hard_window_coverage.csv", coverage)
+    write_table(HERE / "hard_window_paired.csv", contrasts)
+    write_table(HERE / "endpoint_sensitivity.csv", sensitivity)
+    write_table(HERE / "weather_fit.csv", weather)
+    write_table(HERE / "weather_selected_fit.csv", weather_selected)
     summary = {
         "seed": SEED,
         "replicates_per_design": REPLICATES,
@@ -1049,17 +1055,11 @@ def main() -> None:
     (HERE / "inference_summary.json").write_text(
         json.dumps(summary, indent=2, allow_nan=False) + "\n"
     )
-    print(f"Validated {len(grid)} curvature rows and {len(replications)} simulation/method rows.")
-    for row in coverage:
-        print(
-            f"a={row['a']:g}, width={row['nominal_width']:g}, n={row['sample_size']}, "
-            f"{row['method']}: "
-            f"{row['covered']}/{row['available_intervals']} available intervals covered"
-        )
-    print(f"Fitted the rounded-temperature likelihood to {weather[0]['observations']} records.")
-    print(
-        f"Fitted the selected-temperature likelihood to {weather_selected[0]['observations']} records."
-    )
+    if args.replications is not None:
+        write_table(args.replications, replications)
+    print("Finished the simulations and weather fits. See validation/inference_summary.json.")
+    if args.replications is not None:
+        print(f"Saved individual simulation results to {args.replications}.")
 
 
 if __name__ == "__main__":

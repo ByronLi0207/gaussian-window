@@ -14,11 +14,73 @@
 </head>
 <body>
   <nav class="topbar" aria-label="Article sections">
-    <div><a href="#stress-test">Error grid</a><a href="#method">Quadrature bound</a><a href="#validation">Accuracy data</a><a href="#calculator">Calculator</a></div>
+    <div><a href="#calculator">Calculator</a><a href="#stress-test">Error grid</a><a href="#method">Quadrature bound</a><a href="#validation">Accuracy data</a></div>
   </nav>
   <main>
     <h1>Gaussian Window: moments of narrow normal intervals</h1>
     <p class="byline">ByronLi0207 · version 0.1.0 · 2 December 2026</p>
+    <section aria-labelledby="calculator-title" id="calculator">
+      <h2 id="calculator-title">Calculate moments for a window</h2>
+      <p>Find the mean, variance, and log probability of a standard normal within an interval. Use an explicit width when the upper endpoint rounds to the same value as the lower endpoint.</p>
+      <form id="calculator-form" novalidate>
+        <label for="calc-mode">Window input</label>
+        <select id="calc-mode">
+          <option value="endpoints">Lower and upper endpoints</option>
+          <option value="width">Lower endpoint and explicit width</option>
+        </select>
+        <div class="calc-fields">
+          <label for="calc-a">Lower endpoint <var>a</var>
+            <input id="calc-a" type="text" inputmode="decimal" value="40" autocomplete="off" spellcheck="false" aria-describedby="calc-range-help">
+          </label>
+          <label for="calc-second"><span id="calc-second-label">Upper endpoint <var>b</var></span>
+            <input id="calc-second" type="text" inputmode="decimal" value="40.000001" autocomplete="off" spellcheck="false" aria-describedby="calc-range-help">
+          </label>
+          <label for="calc-rtol">Relative quadrature tolerance
+            <input id="calc-rtol" type="text" inputmode="decimal" value="1e-12" autocomplete="off" spellcheck="false" aria-describedby="calc-rtol-help">
+          </label>
+        </div>
+        <p id="calc-rtol-help" class="field-note">Use a tolerance in (0, 1]. The calculation uses at most 64 nodes and rejects requests beyond that limit.</p>
+        <button type="submit">Calculate moments</button>
+        <p id="calc-error" class="form-error" role="alert"></p>
+        <p id="calc-range-help" class="field-note">Use finite endpoints with the lower endpoint below the upper endpoint, or a finite positive width. The highest density in the window can be at most <var>e</var> times the lowest. For wider or open-ended intervals, use the <a href="https://github.com/ByronLi0207/gaussian-window#score-inspection-limits-from-a-csv">CSV command</a> <code>gaussian-window input.csv &gt; scored.csv</code>.</p>
+      </form>
+      <p id="calc-status" class="calc-status" aria-live="polite"></p>
+      <div class="table-scroll">
+        <table id="calculator-output" aria-live="polite">
+          <thead><tr><th scope="col">Quantity</th><th scope="col">Value</th></tr></thead>
+          <tbody>
+            <tr><td>Log interval mass</td><td id="calc-log_mass">—</td></tr>
+            <tr><td>Conditional mean</td><td id="calc-mean">—</td></tr>
+            <tr><td>Conditional variance</td><td id="calc-variance">—</td></tr>
+          </tbody>
+        </table>
+      </div>
+      <details>
+        <summary>Calculation details</summary>
+        <div class="table-scroll">
+          <table id="calculator-details">
+            <thead><tr><th scope="col">Quantity</th><th scope="col">Value</th></tr></thead>
+            <tbody>
+              <tr><td>Normalized mean</td><td id="calc-mean_u">—</td></tr>
+              <tr><td>Normalized variance</td><td id="calc-variance_u">—</td></tr>
+              <tr><td>Log conditional variance</td><td id="calc-log_variance">—</td></tr>
+              <tr><td>Width used</td><td id="calc-width">—</td></tr>
+              <tr><td>Log-density drop <var>M</var></td><td id="calc-log_density_drop">—</td></tr>
+              <tr><td>Quadrature nodes</td><td id="calc-order">—</td></tr>
+              <tr><td>Relative variance quadrature error bound</td><td id="calc-variance_quadrature_rel_bound">—</td></tr>
+              <tr><td>Absolute variance quadrature error bound</td><td id="calc-variance_quadrature_abs_bound">—</td></tr>
+            </tbody>
+          </table>
+        </div>
+      </details>
+      <div class="csv-actions">
+        <button type="button" class="text-button" id="copy-calculator" disabled>Copy result (CSV)</button>
+        <button type="button" class="text-button" id="download-calculator" disabled>Download result (CSV)</button>
+      </div>
+      <p id="calculator-copy-status" class="copy-status" aria-live="polite"></p>
+      <textarea id="calculator-copy-text" class="copy-text" aria-label="Calculator result CSV" readonly hidden></textarea>
+    </section>
+
     <p>A standard normal confined to a window of width <var>h</var> has positive variance at most <var>h</var><sup>2</sup>/4. On a synthetic stress grid, <code>scipy.stats.truncnorm.stats</code> returned a variance outside that range in <strong id="headline-count">60 of 81</strong> windows. Of those, <span id="headline-breakdown">35 variances exceeded the ceiling and 25 were nonpositive</span>.</p>
     <p>As the interval narrows, the variance can be much smaller than the raw moments used to compute it. This package integrates centered squared deviations on the unit interval and returns the variance, log mass, and mean.</p>
 
@@ -106,57 +168,6 @@
       </div>
       <p id="grid-copy-status" class="copy-status" aria-live="polite"></p>
       <textarea id="grid-copy-text" class="copy-text" aria-label="Selected window CSV" readonly hidden></textarea>
-    </section>
-
-    <section aria-labelledby="calculator-title" id="calculator">
-      <h2 id="calculator-title">Calculate moments for a window</h2>
-      <p>Enter standard-normal coordinates. Use an explicit width when adding it to the lower endpoint rounds back to that endpoint. The table and CSV preserve the computed binary64 values.</p>
-      <form id="calculator-form" novalidate>
-        <label for="calc-mode">Window input</label>
-        <select id="calc-mode">
-          <option value="endpoints">Lower and upper endpoints</option>
-          <option value="width">Lower endpoint and explicit width</option>
-        </select>
-        <div class="calc-fields">
-          <label for="calc-a">Lower endpoint <var>a</var>
-            <input id="calc-a" type="text" inputmode="decimal" value="40" autocomplete="off" spellcheck="false">
-          </label>
-          <label for="calc-second"><span id="calc-second-label">Upper endpoint <var>b</var></span>
-            <input id="calc-second" type="text" inputmode="decimal" value="40.000001" autocomplete="off" spellcheck="false">
-          </label>
-          <label for="calc-rtol">Relative quadrature tolerance
-            <input id="calc-rtol" type="text" inputmode="decimal" value="1e-12" autocomplete="off" spellcheck="false" aria-describedby="calc-rtol-help">
-          </label>
-        </div>
-        <p id="calc-rtol-help" class="field-note">Use a tolerance in (0, 1]. The calculation uses at most 64 nodes and rejects requests beyond that limit.</p>
-        <button type="submit">Calculate moments</button>
-        <p id="calc-error" class="form-error" role="alert"></p>
-      </form>
-      <p id="calc-status" class="calc-status" aria-live="polite"></p>
-      <div class="table-scroll">
-        <table id="calculator-output" aria-live="polite">
-          <thead><tr><th scope="col">Quantity</th><th scope="col">Value</th></tr></thead>
-          <tbody>
-            <tr><td>Log interval mass</td><td id="calc-log_mass">—</td></tr>
-            <tr><td>Normalized mean</td><td id="calc-mean_u">—</td></tr>
-            <tr><td>Conditional mean</td><td id="calc-mean">—</td></tr>
-            <tr><td>Conditional variance</td><td id="calc-variance">—</td></tr>
-            <tr><td>Normalized variance</td><td id="calc-variance_u">—</td></tr>
-            <tr><td>Log conditional variance</td><td id="calc-log_variance">—</td></tr>
-            <tr><td>Width used</td><td id="calc-width">—</td></tr>
-            <tr><td>Log-density drop <var>M</var></td><td id="calc-log_density_drop">—</td></tr>
-            <tr><td>Quadrature nodes</td><td id="calc-order">—</td></tr>
-            <tr><td>Relative variance quadrature error bound</td><td id="calc-variance_quadrature_rel_bound">—</td></tr>
-            <tr><td>Absolute variance quadrature error bound</td><td id="calc-variance_quadrature_abs_bound">—</td></tr>
-          </tbody>
-        </table>
-      </div>
-      <div class="csv-actions">
-        <button type="button" class="text-button" id="copy-calculator" disabled>Copy result (CSV)</button>
-        <button type="button" class="text-button" id="download-calculator" disabled>Download result (CSV)</button>
-      </div>
-      <p id="calculator-copy-status" class="copy-status" aria-live="polite"></p>
-      <textarea id="calculator-copy-text" class="copy-text" aria-label="Calculator result CSV" readonly hidden></textarea>
     </section>
 
     <section aria-labelledby="limitations">

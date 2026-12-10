@@ -425,7 +425,7 @@
     return number;
   }
 
-  const reportingFields = byId("calculator-output").querySelectorAll("tbody td[id]");
+  const reportingFields = byId("calculator").querySelectorAll("tbody td[id]");
   const calculator = byId("calculator-form");
   let calculatorCsv = "";
 

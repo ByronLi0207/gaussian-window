@@ -1,60 +1,32 @@
 # gaussian-window
 
-Mean, variance and log probability of a standard normal variable restricted to a narrow interval [a, b]. The usual formulas subtract nearly equal numbers and fail when the interval is short or far in the tail. This package avoids that.
-
-```python
-from gaussian_window import window_moments
-
-m = window_moments(40, 40.000001)
-print(m.mean)       # 40.000000499996666
-print(m.variance)   # 8.333333290587095e-14
-print(m.log_mass)   # -814.7344690936271, the log of P(40 < Z < 40.000001)
-```
-
-In SciPy 1.18.1, `scipy.stats.truncnorm.stats(40, 40.000001, moments="v")` returns 7.73e-06. A variable confined to an interval of width w has variance at most w²/4. Here that limit is 2.5e-13.
-
-![Variance reported for the interval from 40 to 40.000001. SciPy's truncnorm.stats gives 7.73e-06, above the ceiling of 2.5e-13; this package and a high-precision reference give 8.33e-14.](validation/figures/accuracy_atlas.png)
+Quality engineers can use gaussian-window to estimate what share of parts from a normal process meets inspection limits and how those parts vary. The Python functions help developers compute the probability, mean and variance within narrow standard-normal intervals where the usual formulas lose precision.
 
 ## Install
 
-The package requires Python 3.11 or newer and installs NumPy. These commands use Python 3.13 on macOS or Linux.
+The package requires Python 3.11 or newer and installs NumPy.
 
 ```sh
-python3.13 -m venv .venv
-source .venv/bin/activate
 pip install git+https://github.com/ByronLi0207/gaussian-window
 ```
 
-## Use
-
-The Python functions accept scalars or broadcastable arrays.
-
-```python
-import numpy as np
-from gaussian_window import window_moments, window_moments_from_width
-
-m = window_moments(np.array([3.0, 8.0]), np.array([3.1, 8.01]))
-print(m.mean)       # [3.04746311 8.0049333 ]
-print(m.variance)   # [8.29197478e-04 8.33063626e-06]
-
-# When a + width would round back to a, pass the width itself
-print(window_moments_from_width(1e20, 1e-22).variance)   # 8.33329166683201e-46
-```
-
-`window_log_mass_ratio_from_width(a, w1, w2)` gives the log of the ratio of two interval probabilities that share the lower end. The moment functions also return quadrature error bounds. See [docs/details.md](docs/details.md).
-
-For a normal variable with mean μ and standard deviation σ, pass (a − μ)/σ and (b − μ)/σ. Convert the returned mean to μ + σ × mean and the variance to σ² × variance. Use the log mass as returned.
+The example CSV, the browser calculator and the validation materials are in the repository. Clone it to use them.
 
 ## Score inspection limits from a CSV
 
-The CSV command takes `lower`, `upper`, `loc` and `scale` in measurement units. The scale is the positive standard deviation. The command handles narrow, wide and one-sided windows. Use `-inf` for an open lower bound and `inf` for an open upper bound.
+Supply four columns in measurement units. `lower` and `upper` are the specification limits. `loc` and `scale` are the process mean and positive standard deviation. Estimate them from representative measurements taken before screening. Check that the process is stable and the normal model fits those measurements. Estimates from accepted parts alone can misstate yield. [NIST process capability handbook](https://www.itl.nist.gov/div898/handbook/pmc/section1/pmc16.htm)
 
-Clone the repo to get the [example CSV](examples/inspection-windows.csv), then run the installed command.
+The command writes the scored CSV to standard output. It accepts narrow, wide and one-sided windows. Use `-inf` for an open lower bound and `inf` for an open upper bound.
 
 ```sh
-git clone https://github.com/ByronLi0207/gaussian-window
-cd gaussian-window
-gaussian-window examples/inspection-windows.csv
+gaussian-window input.csv > scored.csv
+```
+
+Run the command on the [example CSV](examples/inspection-windows.csv) and read the results in `scored.csv`.
+
+```sh
+gaussian-window examples/inspection-windows.csv > scored.csv
+cat scored.csv
 ```
 
 ```csv
@@ -64,17 +36,42 @@ SH-18,"1,250.390","1,250.395","1,250.00",0.125,1250.39244768321,2.08158023584216
 SH-19,"1,249.70",inf,"1,250.00",0.125,1250.0028224534503,0.014770297721396451,-0.008231320482321551
 ```
 
-The command preserves source fields and appends the conditional mean, variance and natural log of the acceptance probability. It matches the required headers without regard to case or surrounding spaces and preserves extra columns, including unnamed export columns.
+The output keeps the input columns and appends `mean` and `variance` for parts within the limits, in measurement units and squared units respectively. `log_mass` is the natural log of the probability that a part meets the limits. For SH-18, `100 * exp(log_mass)` gives about 0.01154% within the limits.
+
+Header matching ignores case and surrounding spaces. Rename or remove any input columns named `mean`, `variance` or `log_mass` before scoring. For example, an input column named `Mean` produces this message.
+
+```text
+gaussian-window: line 1, column 'Mean': The output uses 'mean'. Rename or remove this input column.
+```
 
 Use UTF-8. A BOM, CRLF and blank lines are accepted. Quote fields containing commas, including numbers with thousands separators. Each row needs all four numeric values. On invalid input the command exits with status 2 and writes no CSV. Row errors identify the line and, when available, the column.
 
 For extreme inputs, binary64 rounding can yield a variance of zero or a log mass of `-inf`.
 
-## Python function limits
+## Browser calculator
 
-The Python functions require finite windows where the highest density is at most e times the lowest density. Inputs outside this range raise `ValueError`. The CSV command also accepts wider and open-ended windows.
+Open `docs/index.html` from the checkout and use the calculator at the top. Run `open docs/index.html` on macOS. Use the CSV command for wide or open-ended intervals. [Calculator source](https://github.com/ByronLi0207/gaussian-window/blob/main/docs/index.html)
 
-In a set of 81 narrow test intervals, `scipy.stats.truncnorm.stats` returned an impossible variance in 60. With `scipy.stats.truncate` and `scipy.stats.Normal`, 38 variances were impossible on Apple Silicon and 37 on Linux x86-64. See the [validation runs](docs/details.md) and the [technical note](paper/technical-note.md).
+## Python functions
+
+```python
+from gaussian_window import window_moments
+
+m = window_moments(40, 40.000001)
+print(m.mean)       # 40.000000499996666
+print(m.variance)   # 8.333333290587095e-14
+print(m.log_mass)   # -814.7344690936271
+```
+
+Here the variance cannot exceed one quarter of the squared interval width, about 2.5e-13. On this input, SciPy 1.18.1's `scipy.stats.truncnorm.stats` returned 7.73e-06.
+
+![Variance from SciPy, this package and the high-precision reference for the interval from 40 to 40.000001.](https://raw.githubusercontent.com/ByronLi0207/gaussian-window/main/validation/figures/accuracy_atlas.png)
+
+The Python functions accept scalars or broadcastable arrays. They require finite windows where the highest density is at most e times the lowest density. Inputs outside this range raise `ValueError`. Use `window_moments_from_width(a, width)` when adding the width to `a` rounds back to `a`. Use `window_log_mass_ratio_from_width(a, w1, w2)` for the log probability ratio of two intervals with the same lower end.
+
+For a normal variable with mean μ and standard deviation σ, pass (a − μ)/σ and (b − μ)/σ. Convert the returned mean to μ + σ × mean and the variance to σ² × variance. Use the log mass as returned.
+
+On a synthetic stress grid of 81 narrow intervals, `scipy.stats.truncnorm.stats` returned an impossible variance in 60. The CSV tests include independent high-precision checks for wide and one-sided cases. [Validation and error bounds](https://github.com/ByronLi0207/gaussian-window/blob/main/docs/details.md) · [Technical note](https://github.com/ByronLi0207/gaussian-window/blob/main/paper/technical-note.md)
 
 ## Tests
 
@@ -85,5 +82,7 @@ make checks
 ```
 
 MIT license.
+
+The weather validation uses January 2024 hourly temperature data from Environment and Climate Change Canada under the Open Government Licence – Canada. [Data source and licence](https://github.com/ByronLi0207/gaussian-window/blob/main/validation/data/README.md)
 
 Developed with AI coding assistants under the author's direction.

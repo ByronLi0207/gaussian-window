@@ -6,7 +6,7 @@ From the checkout, `make all` uses the locked Python environment, verifies the b
 
 `make all-native` provisions and requires all recorded native comparisons on the benchmark configuration, Apple Silicon with CPython 3.13, R 4.5.2, and a C compiler. It uses a project-local R library and the pinned native wheel and Java artifacts. The native setup needs network access the first time. The native run writes the extended comparisons and preserves their accuracy and benchmark tables under `validation/native/`. A subsequent `make all` restores the portable figures and browser data. On other configurations the portable run checks the package, SciPy, and scaled adaptive quadrature. [Native setup](setup_native.py) · [Native wheel lock](requirements-native-macos-arm64.txt) · [Python lock](../uv.lock)
 
-Run `make verify-artifacts` to check the recorded snapshot against its SHA-256 manifest. When intentionally recording a new snapshot, use `make record-artifacts` after both builds. Timing results and figures can vary with the runtime and fonts. Run `make checks` for tests, lint, and type checking. `make build` creates and checks the source distribution and wheel. To exercise the static demo in Chromium in addition to the numerical parity program, run `node validation/demo_check.mjs --browser /path/to/chrome`.
+Run `make checks` for tests, lint, and type checking. Run `make build` to build and check the source distribution and wheel. The full validation run is manual. Timing results and figures can vary with the machine and fonts.
 
 ## Matched-input accuracy
 
@@ -43,7 +43,18 @@ The simulation uses deliberately oversampled windows. Uniform rejection in local
 
 To isolate the moment calculation, the Wald methods for each repetition use the same fit and aligned binary64 standardized endpoints to compute curvature. The recorded width-alignment drift is distinct from the baseline's variance discrepancy. The exercise uses nominal 95% pointwise Wald intervals in the local parameter. `available_intervals` counts positive finite variance outputs, including values above the support ceiling, so the consequences of using those values are observable. `possible_moment_outputs` separately counts estimates that respect the support bound. `coverage_given_available` and its binomial Monte Carlo standard error use the available count as their denominator. Separate 95% Wilson intervals describe simulation uncertainty among available intervals and over all replicates. Overall coverage counts failures to return an interval in the denominator, including fits outside the package’s supported density drop. Such fits remain in the independent and SciPy comparisons. The bias in the common fit is reported with its Monte Carlo standard error.
 
-In the window with lower endpoint 5 and nominal width \(10^{-5}\), the package and reference intervals both covered in 575 of 600 repetitions. SciPy produced 237 positive finite values in this setting, with one interval covering, and all 237 of those variance values exceeded the support ceiling. The baseline's positive outputs are useful as a diagnostic of how a downstream curvature calculation can fail. This is a fixed-window, weak-information example. It does not model how much information remains in an unfiltered sample. [Coverage and Monte Carlo errors](hard_window_coverage.csv) · [Replicate-level results](hard_window_replications.csv) · [Seed and settings](inference_summary.json)
+In the window with lower endpoint 5 and nominal width \(10^{-5}\), the package and reference intervals both covered in 575 of 600 repetitions. SciPy produced 237 positive finite values in this setting, with one interval covering, and all 237 of those variance values exceeded the support ceiling. The baseline's positive outputs are useful as a diagnostic of how a downstream curvature calculation can fail. This is a fixed-window, weak-information example. It does not model how much information remains in an unfiltered sample. [Coverage and Monte Carlo errors](hard_window_coverage.csv) · [Seed and settings](inference_summary.json)
+
+Individual simulation results are available on request. Run from the checkout to rebuild the summaries and save the individual rows to `replications.csv`.
+
+```sh
+uv run --locked --all-groups python validation/inference.py --replications replications.csv
+```
+
+```text
+Finished the simulations and weather fits. See validation/inference_summary.json.
+Saved individual simulation results to replications.csv.
+```
 
 The labels in the coverage figure use the generating lower and upper endpoints. The fitted standardized lower endpoint varies with the fitted location. In the window generated from lower endpoint 40 and nominal width $10^{-6}$, the median absolute fitted lower endpoint is about 99,353. The package covered in 567 of 600 fits, with a 95% Monte Carlo Wilson interval of 92.4% to 96.1%. SciPy covered in 0 of 600 fits, with a 95% Monte Carlo upper endpoint of about 0.64%.
 
@@ -64,3 +75,5 @@ The selected-bin example uses the five recorded bin centers from −0.2 to +0.2 
 ## Browser parity
 
 The static demo executes a JavaScript translation of the numerical algorithm with the exported Python quadrature rules. The comparison submits the original stress grid and edge fixtures through the JavaScript entry point and the installed Python package. It compares numerical fields, selected order, underflow classifications, and input rejections. The static data include the independently measured comparators and omit unavailable methods from the controls and the validation table. The table is regenerated from the run summary. The plotted error compares the actual browser binary64 value against the exported decimal reference, preserving discrepancies below a binary64 spacing. The calculator can copy or download its inputs and results in binary64 round-trip decimal form. The selected grid row can also be copied, including the high-precision decimal references. [Per-field parity CSV](demo_parity.csv) · [Parity summary](demo_parity.json) · [Demo](../docs/index.html)
+
+Run `uv run --locked --all-groups python validation/demo_parity.py` to repeat the Python and Node comparison. To check the calculator in a browser, open `docs/index.html` from the checkout. Submit the default window and expand the details. Then try `[-4, 4]` and check that the error points to the CSV command for wider windows.

@@ -45,10 +45,7 @@ validation = [
 packages = ["src/gaussian_window"]
 
 [tool.hatch.build.targets.sdist]
-include = [
-    "/src", "/README.md", "/LICENSE", "/tests", "/examples",
-    "/docs", "/paper", "/validation", "/uv.lock", "/Makefile", "/.python-version",
-]
+include = ["/src", "/README.md", "/LICENSE", "/examples/inspection-windows.csv"]
 
 [tool.pytest.ini_options]
 testpaths = ["tests"]

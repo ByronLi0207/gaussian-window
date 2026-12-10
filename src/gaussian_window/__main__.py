@@ -55,7 +55,10 @@ def _columns(header: list[str], line: int) -> dict[str, int]:
         if column in indices:
             raise ValueError(f"line {line}, column {column!r}: duplicate column")
         if column in _OUTPUT:
-            raise ValueError(f"line {line}, column {column!r}: reserved for output")
+            raise ValueError(
+                f"line {line}, column {name!r}: The output uses {column!r}. "
+                "Rename or remove this input column."
+            )
         indices[column] = index
     for column in _REQUIRED:
         if column not in indices:
@@ -121,9 +124,20 @@ def _process(source: TextIO, destination: TextIO) -> None:
 def main() -> int:
     parser = argparse.ArgumentParser(
         prog="gaussian-window",
-        description="Append conditional normal moments and log mass to a CSV file.",
+        description=(
+            "Write a CSV to standard output with the mean and variance within the limits "
+            "and the log probability of meeting them."
+        ),
+        epilog="To save the results, run gaussian-window input.csv > scored.csv",
     )
-    parser.add_argument("csv_file", type=Path, help="CSV file with lower, upper, loc and scale")
+    parser.add_argument(
+        "csv_file",
+        type=Path,
+        help=(
+            "CSV with lower and upper limits, plus the process mean (loc) "
+            "and standard deviation (scale) estimated before screening"
+        ),
+    )
     args = parser.parse_args()
     try:
         with (
