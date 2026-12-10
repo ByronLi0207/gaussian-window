@@ -16,13 +16,7 @@ For extreme inputs, binary64 rounding can yield a variance of zero or a log mass
 
 ## Save a scored CSV
 
-The command writes the scored CSV to standard output. It accepts narrow, wide and one-sided windows. Use `-inf` for an open lower bound and `inf` for an open upper bound.
-
-```sh
-gaussian-window input.csv > scored.csv
-```
-
-Run the command on the [example CSV](../examples/inspection-windows.csv) and read the results in `scored.csv`.
+Run from the checkout to score the [example CSV](../examples/inspection-windows.csv). The command accepts narrow, wide and one-sided windows. Use `-inf` for an open lower bound and `inf` for an open upper bound.
 
 ```sh
 gaussian-window examples/inspection-windows.csv > scored.csv
@@ -78,11 +72,11 @@ For SH-18, the normal model estimates 0.01154% within spec, about 999,096 PPM be
 Run from the root of a cloned repository. The column options select the three quality columns. Add `--details` to include the conditional statistics. This synthetic fill-weight export uses grams. [Example CSV](../examples/quality-export.csv)
 
 ```sh
-gaussian-window examples/quality-export.csv --lower-column LSL --upper-column USL --loc-column Mean --scale-column StdDev --prefix gw_
+gaussian-window examples/quality-export.csv --lower-column LSL --upper-column USL --loc-column Mean --scale-column StdDev
 ```
 
 ```csv
-Lot,LSL,USL,Mean,StdDev,Unit,gw_yield_pct,gw_below_ppm,gw_above_ppm
+Lot,LSL,USL,Mean,StdDev,Unit,yield_pct,below_ppm,above_ppm
 F24-017,"1,245.00","1,255.00","1,250.00",0.750,g,99.99999999738321,1.3083924686053005e-05,1.3083924686053005e-05
 F24-018,"1,245.00","1,255.00","1,253.25",0.850,g,98.0244426611219,1.4230151887996854e-16,19755.57338878103
 F24-019,"1,245.00",inf,"1,246.50",0.500,g,99.86501019683699,1349.8980316300956,0.0
@@ -113,27 +107,28 @@ Week,Machine,PartNo,SpecRev,Unit,Lower limit,Upper limit,Sample count,Mean,Sampl
 
 Each row covers one machine, part and drawing revision for the ISO week. Use one row in the limits CSV per `--spec-key`. The specification keys must also be in `--group-by`. The command matches header names without regard to case or surrounding spaces. It matches key values exactly and carries the group keys into the report.
 
-Use the same unit for readings and limits. Use UTF-8, decimal points and quoted thousands separators. Blank lines are accepted. The date column accepts ISO dates and timestamps, or dates such as `12/02/2026` and `2026/12/02` with an optional time such as `15:25:00`. Omit `--date-column` to pool all dates within each group.
+Use the same unit for readings and limits. Use UTF-8, decimal points and quoted thousands separators. Blank lines are accepted. The date column accepts ISO dates and timestamps, or dates such as `12/02/2026` and `2026/12/02` with an optional time such as `15:25:00`. For a one-week report, filter the input readings to that ISO week before running the command. Omit `--date-column` to pool all dates within each group.
 
 The CSV includes the observed counts, limits, unit, sample mean and sample standard deviation. Readings on either limit are within spec. Predicted PPM uses a normal model fitted with the sample mean and sample standard deviation. Ppk is the smaller of `(mean - lower limit) / (3 × sample SD)` and `(upper limit - mean) / (3 × sample SD)`. Check process stability and normal fit before acting on the ranks.
 
-A group with one reading has a blank sample standard deviation. A group of identical readings has a zero sample standard deviation. Both retain observed counts and have blank PPM and Ppk cells. These groups follow groups with predictions.
+A group with one reading has no sample standard deviation. A group of identical readings has a zero sample standard deviation. Both retain observed counts and follow groups with predictions. The CSV omits sample standard deviation, predicted PPM and Ppk columns when they are empty for every group.
 
 Both formats sort by predicted total PPM, highest first. To keep leading zeros in identifiers, import the CSV into Excel and set the key columns to Text.
 
-Make a table you can paste into a weekly report from the scored CSV.
+Use `--output shaft-week.md` in the first command to write a table you can paste into a weekly report. To use the same format with `shaft-week.csv` from that command, run this from the same directory.
 
 ```sh
 gaussian-window shaft-week.csv --output shaft-week.md
 ```
 
-| Week | Machine | PartNo | SpecRev | Unit | Lower limit | Upper limit | Observed out of spec (below, above) | Predicted below (PPM) | Predicted above (PPM) | Predicted total (PPM) | Ppk |
-| --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- |
-| 2026-W49 | LATHE-03 | SFT-25 | C | mm | 24.950 | 25.050 | 2/12 (2, 0) | 130659 | 0.324599 | 130660 | 0.374 |
-| 2026-W49 | LATHE-02 | SFT-25 | C | mm | 24.950 | 25.050 | 1/12 (0, 1) | 1.68507e-14 | 106468 | 106468 | 0.415 |
-| 2026-W49 | LATHE-01 | SFT-25 | C | mm | 24.950 | 25.050 | 0/12 (0, 0) | 93.4011 | 93.4011 | 186.802 | 1.25 |
+Limits in mm.
+Observed shows out-of-spec count / sample count (below, above).
 
-You can also write the table directly from the two input files. Use `--output shaft-week.md` in the first command.
+| Week | Machine | PartNo | SpecRev | LSL | USL | Observed | Predicted total (PPM) | Ppk |
+| --- | --- | --- | --- | --- | --- | --- | --- | --- |
+| 2026-W49 | LATHE-03 | SFT-25 | C | 24.950 | 25.050 | 2/12 (2, 0) | 130660 (below) | 0.374 |
+| 2026-W49 | LATHE-02 | SFT-25 | C | 24.950 | 25.050 | 1/12 (0, 1) | 106468 (above) | 0.415 |
+| 2026-W49 | LATHE-01 | SFT-25 | C | 24.950 | 25.050 | 0/12 (0, 0) | 186.802 (equal tails) | 1.25 |
 
 ## Use the browser calculator
 
@@ -150,7 +145,7 @@ print(m.variance)   # 8.333333290587095e-14
 print(m.log_mass)   # -814.7344690936271
 ```
 
-Here the variance cannot exceed one quarter of the squared interval width, about 2.5e-13. On this input, SciPy 1.18.1's `scipy.stats.truncnorm.stats` returned 7.73e-06. [Variance comparison figure](../validation/figures/accuracy_atlas.png)
+Here the variance cannot exceed one quarter of the squared interval width, about 2.5e-13. On this input, SciPy 1.18.1's `scipy.stats.truncnorm.stats` returned 7.73e-06. [Variance comparison figure](../validation/README.md#matched-input-accuracy)
 
 The Python functions accept scalars or broadcastable arrays. They require finite windows where the highest density is at most e times the lowest density. Inputs outside this range raise `ValueError`. Use `window_moments_from_width(a, width)` when adding the width to `a` rounds back to `a`. Use `window_log_mass_ratio_from_width(a, w1, w2)` for the log probability ratio of two intervals with the same lower end.
 

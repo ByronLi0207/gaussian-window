@@ -19,6 +19,8 @@ from typing import TextIO
 from ._inspection import _StandardizedEndpointError, inspection_moments, inspection_quality
 from ._measurement_report import (
     CSV_FIELDS,
+    PPM_FIELDS,
+    PREDICTION_FIELDS,
     REPORT_HEADERS,
     Prediction,
     ReportRow,
@@ -401,9 +403,7 @@ def _raw_report(
     ]
 
 
-def _scored_row(key: tuple[str, ...], values: list[str], line: int) -> ReportRow:
-    fields = dict(zip(CSV_FIELDS, values, strict=True))
-
+def _scored_row(key: tuple[str, ...], fields: dict[str, str], line: int) -> ReportRow:
     def number(name: str) -> Decimal:
         return _decimal_value(fields[name], line, name)
 
@@ -424,11 +424,10 @@ def _scored_row(key: tuple[str, ...], values: list[str], line: int) -> ReportRow
         raise ValueError(
             f"line {line}, column 'Observed total': enter the sum of Observed below and Observed above."
         )
-    ppm_names = CSV_FIELDS[9:12]
     prediction = None
-    if any(fields[name].strip() for name in (*ppm_names, "Ppk")):
-        below_ppm, above_ppm, total_ppm = rates = tuple(float(number(name)) for name in ppm_names)
-        for name, ppm in zip(ppm_names, rates, strict=True):
+    if any(fields.get(name, "").strip() for name in PREDICTION_FIELDS):
+        below_ppm, above_ppm, total_ppm = rates = tuple(float(number(name)) for name in PPM_FIELDS)
+        for name, ppm in zip(PPM_FIELDS, rates, strict=True):
             if not 0 <= ppm <= 1_000_000:
                 raise ValueError(f"line {line}, column {name!r}: enter a rate from 0 to 1000000.")
         prediction = Prediction(below_ppm, above_ppm, total_ppm, number("Ppk"))
@@ -439,7 +438,7 @@ def _scored_row(key: tuple[str, ...], values: list[str], line: int) -> ReportRow
         number("Upper limit"),
         int(count),
         number("Mean"),
-        number("Sample SD") if fields["Sample SD"].strip() else None,
+        number("Sample SD") if fields.get("Sample SD", "").strip() else None,
         int(below),
         int(above),
         prediction,
@@ -452,11 +451,18 @@ def _scored_report(path: Path) -> tuple[tuple[str, ...], list[ReportRow]]:
         keys = tuple(header[:unit])
         if not keys:
             raise ValueError(f"line {line}, column 'Unit': put the group keys before Unit.")
-        indices = _export_columns(header, line, [*keys, *CSV_FIELDS])
+        normalized = {name.casefold() for name in header}
+        omitted = set()
+        if "sample sd" not in normalized:
+            omitted.add("Sample SD")
+        if normalized.isdisjoint(name.casefold() for name in PREDICTION_FIELDS):
+            omitted.update(PREDICTION_FIELDS)
+        fields = [name for name in CSV_FIELDS if name not in omitted]
+        indices = _export_columns(header, line, [*keys, *fields])
         result = [
             _scored_row(
                 _group_key(row, row_line, header, indices[:unit]),
-                [row[index] for index in indices[unit:]],
+                {name: row[index] for name, index in zip(fields, indices[unit:], strict=True)},
                 row_line,
             )
             for row_line, row in rows
@@ -515,8 +521,12 @@ def _measurement_command(args: argparse.Namespace) -> int:
     except (OSError, ValueError) as exc:
         print(f"gaussian-window: {exc}", file=sys.stderr)
         return 2
-    print(conclusion)
-    print(f"Wrote {output}")
+    summary = f"{conclusion}\nWrote {output}"
+    try:
+        print(summary)
+    except UnicodeEncodeError:
+        encoding = sys.stdout.encoding or "ascii"
+        print(summary.encode(encoding, errors="backslashreplace").decode(encoding))
     return 0
 
 

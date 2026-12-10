@@ -3,6 +3,7 @@ import html
 import math
 import subprocess
 import sys
+from pathlib import Path
 
 import pytest
 from scipy.special import ndtr
@@ -86,7 +87,7 @@ def test_measurement_csv_joins_by_revision_and_checks_observed_and_normal_tails(
     assert not result.stderr
     headline, destination = result.stdout.splitlines()
     assert "LATHE-é" in headline and "below" in headline and "PPM" in headline
-    assert destination == f"Wrote {output}"
+    assert destination.startswith("Wrote ") and Path(destination.removeprefix("Wrote ")) == output
     assert output.read_bytes().startswith(b"\xef\xbb\xbf")
     headings, rows = read_report(output)
     assert headings == [
@@ -143,20 +144,58 @@ def test_measurement_markdown_ranks_and_labels_observed_counts(tmp_path, exports
 
     assert result.returncode == 0, result.stderr
     assert not result.stderr
-    header, rule, worst, runner_up, constant, single = output.read_text(
+    units, observed, blank, header, rule, worst, runner_up, constant, single = output.read_text(
         encoding="utf-8"
     ).splitlines()
+    assert units == "Limits in mm."
+    assert observed == "Observed shows out-of-spec count / sample count (below, above)."
+    assert not blank
     assert header == (
-        "| Machine | PartNo | SpecRev | Unit | Lower limit | Upper limit | "
-        "Observed out of spec (below, above) | Predicted below (PPM) | "
-        "Predicted above (PPM) | Predicted total (PPM) | Ppk |"
+        "| Machine | PartNo | SpecRev | LSL | USL | Observed | Predicted total (PPM) | Ppk |"
     )
     assert rule.count("|") == header.count("|")
-    assert "LATHÉ|01 | 0007 | C | mm" in html.unescape(worst).replace(r"\|", "|")
+    assert "LATHÉ|01 | 0007 | C | 1249" in html.unescape(worst)
     assert worst.count("|") - worst.count(r"\|") == header.count("|")
     assert "1/4 (1, 0)" in worst and "0/4 (0, 0)" in runner_up
     assert "0/2 (0, 0)" in constant and "1/1 (0, 1)" in single
-    assert float(worst.split("|")[-3]) > float(runner_up.split("|")[-3])
+    worst_total, worst_direction = worst.split("|")[-3].strip().split(maxsplit=1)
+    runner_up_total, runner_up_direction = runner_up.split("|")[-3].strip().split(maxsplit=1)
+    assert float(worst_total) > float(runner_up_total)
+    assert worst_direction == "(below)" and runner_up_direction == "(equal tails)"
+    assert all(row.split("|")[-3].strip() == "" for row in (constant, single))
+
+
+def test_measurement_markdown_keeps_existing_keys_that_match_short_headings(tmp_path, exports):
+    raw, specs = exports
+    raw.write_text("lSl,uSl,Observed,OD_mm\n002,0007,D,1249\n", encoding="utf-8")
+    specs.write_text("uSl,Observed,LSL_mm,USL_mm\n0007,D,1247,1253\n", encoding="utf-8")
+    output = tmp_path / "weekly.md"
+    result = run_report(
+        raw, specs, output, "--group-by", "LSL", "USL", "Observed", "--spec-key", "USL", "Observed"
+    )
+
+    assert result.returncode == 0, result.stderr
+    table_header = output.read_text(encoding="utf-8").splitlines()[3]
+    assert table_header == (
+        "| lSl | uSl | Observed | Lower limit | Upper limit | "
+        "Observed out of spec (below, above) | Predicted total (PPM) | Ppk |"
+    )
+
+
+def test_measurement_reads_bom_with_non_ascii_keys_in_c_locale(tmp_path, exports, monkeypatch):
+    monkeypatch.setenv("LC_ALL", "C")
+    monkeypatch.setenv("PYTHONUTF8", "0")
+    monkeypatch.setenv("PYTHONIOENCODING", "ascii")
+    raw, specs = exports
+    specs.write_text(specs.read_text(encoding="utf-8"), encoding="utf-8-sig")
+    output = tmp_path / "weekly.csv"
+    result = run_report(raw, specs, output, "--date-column", "MeasuredAt")
+
+    assert result.returncode == 0, result.stderr
+    headline = result.stdout.splitlines()[0]
+    assert r"LATHE-\xe9" in headline
+    _, [worst, *_] = read_report(output)
+    assert worst["Machine"] == " LATHE-é "
 
 
 def test_scored_csv_can_be_reranked_as_a_markdown_table(tmp_path, exports):
@@ -177,8 +216,55 @@ def test_scored_csv_can_be_reranked_as_a_markdown_table(tmp_path, exports):
     assert result.returncode == 0, result.stderr
     headline, destination = result.stdout.splitlines()
     assert "LATHE-é" in headline and "below" in headline
-    assert destination == f"Wrote {output}"
+    assert destination.startswith("Wrote ") and Path(destination.removeprefix("Wrote ")) == output
     assert output.read_bytes() == direct.read_bytes()
+
+
+def test_scored_csv_keeps_distinct_units_in_markdown(tmp_path, exports):
+    scored = tmp_path / "scored.csv"
+    result = run_report(*exports, scored)
+    assert result.returncode == 0, result.stderr
+    header, rows = read_report(scored)
+    rows[1]["Unit"] = "in|alt"
+    with scored.open("w", encoding="utf-8-sig", newline="") as stream:
+        writer = csv.DictWriter(stream, fieldnames=header)
+        writer.writeheader()
+        writer.writerows(rows)
+
+    output = tmp_path / "weekly.md"
+    result = run_cli(scored, "--output", output)
+
+    assert result.returncode == 0, result.stderr
+    observed, blank, header, rule, worst, runner_up, *_ = output.read_text(
+        encoding="utf-8"
+    ).splitlines()
+    assert observed.startswith("Observed shows") and not blank
+    assert "| Unit | LSL | USL |" in header
+    assert "| C | mm | 1249 | 1252 |" in worst
+    assert "| D | in|alt | 1247 | 1253 |" in html.unescape(runner_up)
+    assert runner_up.count("|") == rule.count("|")
+
+
+def test_markdown_round_trip_agrees_when_tail_rates_round_equal(tmp_path, exports):
+    raw, specs = exports
+    raw.write_text(
+        "Machine,PartNo,SpecRev,OD_mm\n002,0007,D,1249\n002,0007,D,1251.00000000000001\n",
+        encoding="utf-8",
+    )
+    scored = tmp_path / "scored.csv"
+    direct = tmp_path / "direct.md"
+    for output in (scored, direct):
+        result = run_report(raw, specs, output)
+        assert result.returncode == 0, result.stderr
+    _, [row] = read_report(scored)
+    assert row["Predicted below (PPM)"] == row["Predicted above (PPM)"]
+
+    markdown = tmp_path / "from-csv.md"
+    result = run_cli(scored, "--output", markdown)
+
+    assert result.returncode == 0, result.stderr
+    assert "(equal tails)" in markdown.read_text(encoding="utf-8")
+    assert markdown.read_bytes() == direct.read_bytes()
 
 
 @pytest.mark.parametrize(
@@ -219,11 +305,24 @@ def test_measurement_report_explains_when_no_group_can_be_modeled(tmp_path, expo
     headline, destination = result.stdout.splitlines()
     assert "predict" in headline.casefold() or "normal" in headline.casefold()
     assert "highest" not in headline.casefold()
-    assert destination == f"Wrote {output}"
+    assert destination.startswith("Wrote ") and Path(destination.removeprefix("Wrote ")) == output
     headings, [row] = read_report(output)
     assert "Week" not in headings
-    assert row["Observed above"] == "1" and row["Sample SD"] == ""
-    assert row["Predicted total (PPM)"] == ""
+    assert "Sample SD" not in headings
+    assert {
+        "Ppk",
+        "Predicted below (PPM)",
+        "Predicted above (PPM)",
+        "Predicted total (PPM)",
+    }.isdisjoint(headings)
+    assert row["Observed above"] == "1"
+    direct = tmp_path / "direct.md"
+    result = run_report(raw, specs, direct)
+    assert result.returncode == 0, result.stderr
+    markdown = tmp_path / "limited.md"
+    result = run_cli(output, "--output", markdown)
+    assert result.returncode == 0, result.stderr
+    assert markdown.read_bytes() == direct.read_bytes()
 
 
 def test_measurement_tied_predictions_keep_source_order_and_report_upper_risk(tmp_path, exports):

@@ -10,6 +10,8 @@ Run `make checks` for tests, lint, and type checking. Run `make build` to build 
 
 ## Matched-input accuracy
 
+![Variance from SciPy, this package and the high-precision reference for the interval from 40 to 40.000001.](figures/accuracy_atlas.png)
+
 The predeclared stress grid crosses nominal widths and standard-normal anchors, then applies the supported log-density-drop filter. It deliberately samples cancellation regimes. The extended table includes reflections, windows crossing zero, stronger slopes near the density limit, adjacent floats, explicit widths with collapsed binary endpoints, and small variances that underflow on the original scale.
 
 - [Accuracy CSV](accuracy.csv) records each input, its binary64 hexadecimal fields, method availability, and rowwise discrepancies. `log_mass_abs_error` is on the log-probability scale, `mean_u_abs_error` is in fractions of the interval width, and `variance_u_rel_error` uses normalized-position variance. This last metric stays defined when the original-scale variance is too small for binary64. The original-scale `reference_mean`, `package_mean`, and `package_mean_abs_error` columns expose cancellation near zero. Reference fields ending in `_decimal` retain up to 80 digits for error calculations. The ordinary reference uses 110 digits of working precision, and narrowly spaced endpoints use local quadrature to avoid losing precision in the closed form. Where the legacy routines accept only endpoints, explicit-width rows are unavailable for those methods.

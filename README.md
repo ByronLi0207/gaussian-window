@@ -2,7 +2,24 @@
 
 Estimate what share of parts from a normal process meets inspection limits and how those parts vary.
 
-![Variance from SciPy, this package and the high-precision reference for the interval from 40 to 40.000001.](https://raw.githubusercontent.com/ByronLi0207/gaussian-window/main/validation/figures/accuracy_atlas.png)
+## Score inspection limits from a CSV
+
+After [installation](#install), run this command from the checkout to score the [example CSV](examples/inspection-windows.csv).
+
+```sh
+gaussian-window examples/inspection-windows.csv --quality
+```
+
+```csv
+lot,Lower,Upper,Loc,Scale,yield_pct,below_ppm,above_ppm
+SH-17,"1,249.50","1,250.50","1,250.00",0.125,99.99366575163337,31.671241833119957,31.671241833119957
+SH-18,"1,250.390","1,250.395","1,250.00",0.125,0.011540950544391576,999095.7448001802,788.8456943759683
+SH-19,"1,249.70",inf,"1,250.00",0.125,99.18024640753957,8197.535924604279,0.0
+```
+
+The output keeps the input columns and appends the estimated percent within spec and the estimated parts per million below and above spec.
+
+For a weekly report from raw gage readings, see the [shaft diameter example](docs/details.md#report-raw-gage-readings).
 
 ## Install
 
@@ -19,26 +36,9 @@ git clone https://github.com/ByronLi0207/gaussian-window.git
 cd gaussian-window
 ```
 
-## Score inspection limits from a CSV
-
-From the checkout, score the [example CSV](examples/inspection-windows.csv).
-
-```sh
-gaussian-window examples/inspection-windows.csv --quality
-```
-
-```csv
-lot,Lower,Upper,Loc,Scale,yield_pct,below_ppm,above_ppm
-SH-17,"1,249.50","1,250.50","1,250.00",0.125,99.99366575163337,31.671241833119957,31.671241833119957
-SH-18,"1,250.390","1,250.395","1,250.00",0.125,0.011540950544391576,999095.7448001802,788.8456943759683
-SH-19,"1,249.70",inf,"1,250.00",0.125,99.18024640753957,8197.535924604279,0.0
-```
-
-The output keeps the input columns and appends the estimated percent within spec and the estimated parts per million below and above spec.
-
 ## More commands
 
-Run the shell examples with repository paths from the checkout. The Python sections show what to import.
+Run these commands from the checkout with the package installed.
 
 | Task | Command | How to use it |
 | --- | --- | --- |
@@ -49,10 +49,10 @@ Run the shell examples with repository paths from the checkout. The Python secti
 | Get a quality report with different input headers | `gaussian-window examples/quality-export.csv --lower-column LSL --upper-column USL --loc-column Mean --scale-column StdDev` | [Map your CSV headers](docs/details.md#map-your-csv-headers) |
 | Prefix quality and conditional result headers | `gaussian-window examples/inspection-windows.csv --details --prefix gw_` | [Get a quality report](docs/details.md#get-a-quality-report) |
 | Open the browser calculator on macOS | `open docs/index.html` | [Use the browser calculator](docs/details.md#use-the-browser-calculator) |
-| Compute moments for a narrow interval in Python | `window_moments(40, 40.000001)` | [Compute moments in Python](docs/details.md#compute-moments-in-python) |
-| Set a tolerance or a fixed quadrature order | `window_moments(5, 5.00001, rtol=1e-12)` or `window_moments(5, 5.00001, order=4)` | [Batch inputs and explicit widths](docs/details.md#batch-inputs-and-explicit-widths) |
-| Keep a width too small to add to the lower bound | `window_moments_from_width(40.0, 1e-16)` | [Batch inputs and explicit widths](docs/details.md#batch-inputs-and-explicit-widths) |
-| Compare probabilities for two windows with the same lower bound | `window_log_mass_ratio_from_width(1e8, 1.1e-9, 1e-9)` | [Log mass ratios with a common anchor](docs/details.md#log-mass-ratios-with-a-common-anchor) |
+| Compute moments for a narrow interval in Python | `python -c 'from gaussian_window import window_moments; print(window_moments(40, 40.000001))'` | [Compute moments in Python](docs/details.md#compute-moments-in-python) |
+| Set a tolerance or a fixed quadrature order | `python -c 'from gaussian_window import window_moments; print(window_moments(5, 5.00001, rtol=1e-12))'` or `python -c 'from gaussian_window import window_moments; print(window_moments(5, 5.00001, order=4))'` | [Batch inputs and explicit widths](docs/details.md#batch-inputs-and-explicit-widths) |
+| Keep a width too small to add to the lower bound | `python -c 'from gaussian_window import window_moments_from_width; print(window_moments_from_width(40.0, 1e-16))'` | [Batch inputs and explicit widths](docs/details.md#batch-inputs-and-explicit-widths) |
+| Compare probabilities for two windows with the same lower bound | `python -c 'from gaussian_window import window_log_mass_ratio_from_width; print(window_log_mass_ratio_from_width(1e8, 1.1e-9, 1e-9))'` | [Log mass ratios with a common anchor](docs/details.md#log-mass-ratios-with-a-common-anchor) |
 
 `--prefix` by itself selects `yield_pct`, `below_ppm` and `above_ppm`. Add `--details` to include `mean`, `variance` and `log_mass`. If an input header matches a result header, rename the input header or choose a prefix that avoids the match.
 

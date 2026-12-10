@@ -6,9 +6,12 @@ from decimal import Decimal
 from pathlib import Path
 from statistics import mean, stdev
 from tempfile import NamedTemporaryFile
+from typing import IO
 
 from ._inspection import _tail_ppm
 
+PPM_FIELDS = ("Predicted below (PPM)", "Predicted above (PPM)", "Predicted total (PPM)")
+PREDICTION_FIELDS = (*PPM_FIELDS, "Ppk")
 CSV_FIELDS = (
     "Unit",
     "Lower limit",
@@ -19,16 +22,14 @@ CSV_FIELDS = (
     "Observed below",
     "Observed above",
     "Observed total",
-    "Predicted below (PPM)",
-    "Predicted above (PPM)",
-    "Predicted total (PPM)",
-    "Ppk",
+    *PREDICTION_FIELDS,
 )
-_MARKDOWN_FIELDS = (
-    *CSV_FIELDS[:3],
-    "Observed out of spec (below, above)",
-    *CSV_FIELDS[9:],
-)
+_SHORT_HEADINGS = {
+    "Lower limit": "LSL",
+    "Upper limit": "USL",
+    "Observed out of spec (below, above)": "Observed",
+}
+_MARKDOWN_FIELDS = (*_SHORT_HEADINGS, "Predicted total (PPM)", "Ppk")
 REPORT_HEADERS = frozenset(name.casefold() for name in (*CSV_FIELDS, *_MARKDOWN_FIELDS))
 _MARKDOWN_ESCAPES = str.maketrans(
     {character: f"&#{ord(character)};" for character in "&<>\\|`*_[]"} | {"\n": " ", "\r": " "}
@@ -41,6 +42,13 @@ class Prediction:
     above_ppm: float
     total_ppm: float
     ppk: Decimal
+
+    @property
+    def dominant_side(self) -> str | None:
+        # Use CSV precision so the direction survives export and reimport.
+        if _digits(self.below_ppm) == _digits(self.above_ppm):
+            return None
+        return "below" if self.below_ppm > self.above_ppm else "above"
 
 
 def _digits(value: Decimal | float | None) -> str | None:
@@ -64,7 +72,6 @@ class ReportRow:
     def csv_cells(self) -> list[object]:
         model = self.prediction
         return [
-            *self.key,
             self.unit,
             self.lower,
             self.upper,
@@ -80,17 +87,15 @@ class ReportRow:
             _digits(model.ppk) if model else None,
         ]
 
-    def markdown_cells(self) -> tuple[object, ...]:
+    def markdown_cells(self, *, show_unit: bool) -> tuple[object, ...]:
         model = self.prediction
         return (
             *self.key,
-            self.unit,
+            *((self.unit,) if show_unit else ()),
             self.lower,
             self.upper,
             f"{self.below + self.above}/{self.count} ({self.below}, {self.above})",
-            f"{model.below_ppm:.6g}" if model else "",
-            f"{model.above_ppm:.6g}" if model else "",
-            f"{model.total_ppm:.6g}" if model else "",
+            f"{model.total_ppm:.6g} ({model.dominant_side or 'equal tails'})" if model else "",
             f"{model.ppk:.3g}" if model else "",
         )
 
@@ -134,6 +139,38 @@ def _markdown_row(cells: tuple[object, ...]) -> str:
     return "| " + " | ".join(str(cell).translate(_MARKDOWN_ESCAPES) for cell in cells) + " |\n"
 
 
+def _markdown_report(destination: IO[str], keys: tuple[str, ...], rows: list[ReportRow]) -> None:
+    units = {row.unit for row in rows}
+    show_unit = len(units) > 1
+    key_names = {key.casefold() for key in keys}
+    headings = []
+    for name in _MARKDOWN_FIELDS:
+        short = _SHORT_HEADINGS.get(name, name)
+        headings.append(name if short.casefold() in key_names else short)
+    header = (*keys, *(("Unit",) if show_unit else ()), *headings)
+    if not show_unit:
+        unit = rows[0].unit.translate(_MARKDOWN_ESCAPES)
+        destination.write(f"Limits in {unit}.\n")
+    destination.write("Observed shows out-of-spec count / sample count (below, above).\n\n")
+    destination.write(_markdown_row(header))
+    destination.write(_markdown_row(("---",) * len(header)))
+    destination.writelines(_markdown_row(row.markdown_cells(show_unit=show_unit)) for row in rows)
+
+
+def _csv_report(destination: IO[str], keys: tuple[str, ...], rows: list[ReportRow]) -> None:
+    omitted = set()
+    if not any(row.sample_sd is not None for row in rows):
+        omitted.add("Sample SD")
+    if not any(row.prediction is not None for row in rows):
+        omitted.update(PREDICTION_FIELDS)
+    columns = [index for index, name in enumerate(CSV_FIELDS) if name not in omitted]
+    writer = csv.writer(destination)
+    writer.writerow([*keys, *(CSV_FIELDS[index] for index in columns)])
+    for row in rows:
+        cells = row.csv_cells()
+        writer.writerow([*row.key, *(cells[index] for index in columns)])
+
+
 def write_report(output: Path, keys: tuple[str, ...], rows: list[ReportRow]) -> str:
     rows.sort(key=lambda row: row.prediction.total_ppm if row.prediction else -1, reverse=True)
     markdown = output.suffix.casefold() == ".md"
@@ -148,14 +185,9 @@ def write_report(output: Path, keys: tuple[str, ...], rows: list[ReportRow]) -> 
         ) as destination:
             temporary_path = Path(destination.name)
             if markdown:
-                header = (*keys, *_MARKDOWN_FIELDS)
-                destination.write(_markdown_row(header))
-                destination.write(_markdown_row(("---",) * len(header)))
-                destination.writelines(_markdown_row(row.markdown_cells()) for row in rows)
+                _markdown_report(destination.file, keys, rows)
             else:
-                writer = csv.writer(destination)
-                writer.writerow((*keys, *CSV_FIELDS))
-                writer.writerows(row.csv_cells() for row in rows)
+                _csv_report(destination.file, keys, rows)
         temporary_path.replace(output)
     finally:
         if temporary_path is not None:
@@ -165,9 +197,10 @@ def write_report(output: Path, keys: tuple[str, ...], rows: list[ReportRow]) -> 
     model = first.prediction
     if model is None:
         return "No group has enough variation for a normal prediction."
-    if model.below_ppm > model.above_ppm:
+    dominant_side = model.dominant_side
+    if dominant_side == "below":
         side = "mostly below the lower limit"
-    elif model.above_ppm > model.below_ppm:
+    elif dominant_side == "above":
         side = "mostly above the upper limit"
     else:
         side = "equal predicted tails"
