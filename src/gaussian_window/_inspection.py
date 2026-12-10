@@ -1,4 +1,4 @@
-"""Conditional moments in measurement units for the CSV command."""
+"""Normal model calculations in measurement units for the CSV command."""
 
 import math
 from sys import float_info
@@ -6,6 +6,12 @@ from sys import float_info
 import numpy as np
 
 from ._core import _LOG_SQRT_2PI, _FloatArray, _rule, window_moments, window_moments_from_width
+
+
+class _StandardizedEndpointError(ValueError):
+    def __init__(self, column: str) -> None:
+        super().__init__("standardized endpoint is out of range")
+        self.column = column
 
 
 def _scaled_difference(high: float, low: float, scale: float) -> float:
@@ -99,6 +105,27 @@ def _wide_tail(near: float, width: float) -> tuple[float, float, float]:
     return factor * center, factor * math.sqrt(variance), log_mass
 
 
+def _tail_ppm(distance: float) -> float:
+    if distance >= 37.0 and math.isfinite(distance):
+        # Apply the scale in log space before the unscaled tail loses precision.
+        _, _, log_tail = _wide_tail(distance, math.inf)
+        return math.exp(log_tail + math.log(1_000_000))
+    return 500_000 * math.erfc(distance / math.sqrt(2))
+
+
+def inspection_quality(
+    lower: float, upper: float, loc: float, scale: float, log_mass: float
+) -> tuple[float, float, float]:
+    """Return in-spec percent and the two out-of-spec rates in parts per million."""
+    if log_mass < math.log(float_info.min):
+        yield_pct = math.exp(log_mass + math.log(100))
+    else:
+        yield_pct = 100 * math.exp(log_mass)
+    below = 0.0 if lower == -math.inf else _tail_ppm(_scaled_difference(loc, lower, scale))
+    above = 0.0 if upper == math.inf else _tail_ppm(_scaled_difference(upper, loc, scale))
+    return yield_pct, below, above
+
+
 def inspection_moments(
     lower: float, upper: float, loc: float, scale: float
 ) -> tuple[float, float, float]:
@@ -134,7 +161,7 @@ def inspection_moments(
     )
     if not math.isfinite(near):
         column = "upper" if reflected else "lower"
-        raise ValueError(f"column {column!r}: standardized endpoint is out of range")
+        raise _StandardizedEndpointError(column)
     width = _scaled_difference(upper, lower, scale)
     if width < float_info.min:
         return _flat_window(lower, upper, loc, scale, near)

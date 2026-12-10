@@ -38,15 +38,30 @@ SH-19,"1,249.70",inf,"1,250.00",0.125,1250.0028224534503,0.014770297721396451,-0
 
 The output keeps the input columns and appends `mean` and `variance` for parts within the limits, in measurement units and squared units respectively. `log_mass` is the natural log of the probability that a part meets the limits. For SH-18, `100 * exp(log_mass)` gives about 0.01154% within the limits.
 
-Header matching ignores case and surrounding spaces. Rename or remove any input columns named `mean`, `variance` or `log_mass` before scoring. For example, an input column named `Mean` produces this message.
+Header matching ignores case and surrounding spaces. If an input header matches a result header, use `--prefix` or rename the input header.
 
-```text
-gaussian-window: line 1, column 'Mean': The output uses 'mean'. Rename or remove this input column.
-```
-
-Use UTF-8. A BOM, CRLF and blank lines are accepted. Quote fields containing commas, including numbers with thousands separators. Each row needs all four numeric values. On invalid input the command exits with status 2 and writes no CSV. Row errors identify the line and, when available, the column.
+Use UTF-8. A BOM, CRLF and blank lines are accepted. Quote fields containing commas, including numbers with thousands separators. Each row needs all four numeric values. On invalid input the command exits with status 2 and writes no CSV. Row errors identify the file, line and column.
 
 For extreme inputs, binary64 rounding can yield a variance of zero or a log mass of `-inf`.
+
+### Quality report and column mapping
+
+Use `--quality` with the standard headers, or select your export headers with the column options below. The report keeps the source columns and appends `yield_pct` for percent within spec, then `below_ppm` and `above_ppm` for parts per million beyond each limit.
+
+Run from the root of a cloned repository. This [synthetic fill-weight export](examples/quality-export.csv) uses grams.
+
+```sh
+gaussian-window examples/quality-export.csv --lower-column LSL --upper-column USL --loc-column Mean --scale-column StdDev --prefix gw_
+```
+
+```csv
+Lot,LSL,USL,Mean,StdDev,Unit,gw_yield_pct,gw_below_ppm,gw_above_ppm
+F24-017,"1,245.00","1,255.00","1,250.00",0.750,g,99.99999999738321,1.3083924686053005e-05,1.3083924686053005e-05
+F24-018,"1,245.00","1,255.00","1,253.25",0.850,g,98.0244426611219,1.4230151887996854e-16,19755.57338878103
+F24-019,"1,245.00",inf,"1,246.50",0.500,g,99.86501019683699,1349.8980316300956,0.0
+```
+
+Use `--details` to append `mean`, `variance` and `log_mass`. The prefix applies to every result header and includes any separator you supply. Small rates can appear in scientific notation. Values below the floating-point range may round to zero.
 
 ## Browser calculator
 

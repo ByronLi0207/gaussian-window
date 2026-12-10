@@ -8,9 +8,9 @@ from pathlib import Path
 import pytest
 
 
-def run_csv(path: Path) -> subprocess.CompletedProcess[bytes]:
+def run_csv(path: Path, *options: str) -> subprocess.CompletedProcess[bytes]:
     return subprocess.run(
-        [sys.executable, "-m", "gaussian_window", str(path)],
+        [sys.executable, "-m", "gaussian_window", str(path), *options],
         capture_output=True,
         check=False,
     )
@@ -66,6 +66,143 @@ def test_csv_preserves_an_unnamed_export_index(tmp_path):
     assert header == ["", " Lower ", "upper", "LOC", "scale", "mean", "variance", "log_mass"]
     assert row[:5] == ["42", "-inf", "inf", "8", "2"]
     assert list(map(float, row[5:])) == [8, 4, 0]
+
+
+@pytest.mark.parametrize("detail_options", [(), ("--details",)])
+def test_quality_csv_maps_a_dirty_export_and_prefixes_all_results(tmp_path, detail_options):
+    path = tmp_path / "quality export.csv"
+    path.write_bytes(
+        "\ufeff Lot , StdDev , lSl , Mean ,uSL,Note,YIELD_PCT\r\n"
+        "\r\n"
+        'QC-01,125,"1,125","1,250","1,500","first, café\r\nrecord",97\r\n'.encode("utf-8")
+    )
+
+    result = run_csv(
+        path,
+        "--lower-column",
+        " lsl ",
+        "--upper-column",
+        "USL",
+        "--loc-column",
+        "mean",
+        "--scale-column",
+        "STDDEV",
+        "--prefix",
+        "qc_",
+        *detail_options,
+    )
+
+    assert result.returncode == 0, result.stderr.decode("utf-8")
+    assert result.stderr == b""
+    header, row = csv.reader(io.StringIO(result.stdout.decode("utf-8"), newline=""))
+    assert header[:7] == [" Lot ", " StdDev ", " lSl ", " Mean ", "uSL", "Note", "YIELD_PCT"]
+    result_columns = ["qc_yield_pct", "qc_below_ppm", "qc_above_ppm"]
+    if detail_options:
+        result_columns.extend(["qc_mean", "qc_variance", "qc_log_mass"])
+    assert header[7:] == result_columns
+    assert row[:7] == ["QC-01", "125", "1,125", "1,250", "1,500", "first, café\r\nrecord", "97"]
+    assert float(row[7]) == pytest.approx(81.85946141203637, rel=1e-12)
+
+
+def test_quality_csv_rejects_a_prefixed_output_collision(tmp_path):
+    path = tmp_path / "conflicting-output.csv"
+    path.write_text("lower,upper,loc,scale, GW_YIELD_PCT \n-1,1,0,1,0\n", encoding="utf-8")
+
+    result = run_csv(path, "--prefix", "gw_")
+
+    assert result.returncode == 2
+    assert result.stdout == b""
+    diagnostic = result.stderr.decode("utf-8")
+    assert path.name in diagnostic
+    assert "line 1, column" in diagnostic
+    assert "GW_YIELD_PCT" in diagnostic
+    assert "--prefix" in diagnostic
+
+
+@pytest.mark.parametrize(
+    ("bad_value", "message"),
+    [(" ", "Enter a number"), ('"1,00"', "groups of three digits")],
+)
+def test_quality_csv_identifies_a_bad_mapped_value(tmp_path, bad_value, message):
+    path = tmp_path / "invalid-export.csv"
+    path.write_text(
+        f'lower,upper,Mean,StdDev,note\n-1,1,0,1,"first\nrecord"\n\n-1,1,0,{bad_value},second\n',
+        encoding="utf-8",
+    )
+
+    result = run_csv(path, "--loc-column", "mean", "--scale-column", "stddev")
+
+    assert_csv_error(result, 5, "StdDev")
+    diagnostic = result.stderr.decode("utf-8")
+    assert path.name in diagnostic
+    assert message in diagnostic
+
+
+def test_quality_csv_explains_how_to_fix_a_missing_mapped_header(tmp_path):
+    path = tmp_path / "wrong-mapping.csv"
+    path.write_text("\nlower,upper,Mean,scale\n-1,1,0,1\n", encoding="utf-8")
+
+    result = run_csv(path, "--loc-column", "ProcessMean")
+
+    assert_csv_error(result, 2, "ProcessMean")
+    diagnostic = result.stderr.decode("utf-8")
+    assert path.name in diagnostic
+    assert "--loc-column" in diagnostic
+
+
+def test_quality_csv_scores_match_high_precision_normal_probabilities(tmp_path):
+    mp = pytest.importorskip("mpmath")
+    cases = [
+        (-4.0, 7.0, 1.0, 0.75),
+        (-9.0, 10.0, 0.0, 1.0),
+        (-math.inf, math.inf, 0.0, 1.0),
+        (-38.6, 38.6, 0.0, 1.0),
+        (38.5, math.inf, 0.0, 1.0),
+        (-math.inf, -9.0, 0.0, 1.0),
+    ]
+    path = tmp_path / "quality-scores.csv"
+    with path.open("w", encoding="utf-8", newline="") as stream:
+        writer = csv.writer(stream)
+        writer.writerow(["lower", "upper", "loc", "scale"])
+        writer.writerows(cases)
+
+    result = run_csv(path, "--quality")
+
+    assert result.returncode == 0, result.stderr.decode("utf-8")
+    rows = csv.DictReader(io.StringIO(result.stdout.decode("utf-8"), newline=""))
+    assert rows.fieldnames == [
+        "lower",
+        "upper",
+        "loc",
+        "scale",
+        "yield_pct",
+        "below_ppm",
+        "above_ppm",
+    ]
+    with mp.workdps(100):
+        for row, case in zip(rows, cases, strict=True):
+            lower, upper, loc, scale = map(mp.mpf, case)
+            a, b = (lower - loc) / scale, (upper - loc) / scale
+            below = mp.erfc(-a / mp.sqrt(2)) / 2
+            above = mp.erfc(b / mp.sqrt(2)) / 2
+            if a >= 0:
+                mass = mp.erfc(a / mp.sqrt(2)) / 2 - above
+            elif b <= 0:
+                mass = mp.erfc(-b / mp.sqrt(2)) / 2 - below
+            else:
+                mass = 1 - below - above
+            for column, reference in zip(
+                ("yield_pct", "below_ppm", "above_ppm"),
+                (100 * mass, 1_000_000 * below, 1_000_000 * above),
+                strict=True,
+            ):
+                expected = float(reference)
+                actual = float(row[column])
+                assert (actual > 0) == (expected > 0), (case, column)
+                assert actual == pytest.approx(expected, rel=3e-12, abs=math.ulp(expected)), (
+                    case,
+                    column,
+                )
 
 
 @pytest.mark.parametrize(
