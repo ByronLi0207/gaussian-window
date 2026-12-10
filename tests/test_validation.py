@@ -269,7 +269,9 @@ def test_scipy_truncate_has_its_own_matched_variance_count():
     ceilings = ((b - a) / 2) ** 2
     assert means.shape == actual.shape == (81,)
     np.testing.assert_array_equal(actual, stats.truncate(stats.Normal(), lb=a, ub=b).variance())
-    assert np.count_nonzero(actual > ceilings) == 38
+    # SciPy's own variance exceeds the width bound on 38 of the 81 windows on Apple
+    # Silicon and on 37 on Linux x86-64; the count depends on the platform's libm.
+    assert np.count_nonzero(actual > ceilings) in (37, 38)
     assert np.count_nonzero(actual <= 0) == 0
 
 
