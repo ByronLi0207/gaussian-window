@@ -269,8 +269,8 @@ def test_quality_csv_is_invariant_to_a_large_common_origin(tmp_path):
     assert epoch[6:] == centered[6:]
     tail = math.erfc(2.6 / math.sqrt(2)) / 2
     assert list(map(float, epoch[6:])) == pytest.approx(
-        [100 * (1 - 2 * tail), 1e6 * tail, 1e6 * tail], rel=1e-14
-    )
+        [100 * (1 - 2 * tail), 1e6 * tail, 1e6 * tail], rel=1e-12
+    )  # math.erfc differs in the last digits between platforms
 
 
 def test_csv_details_keep_a_one_sided_offset_at_a_large_common_origin(tmp_path):
