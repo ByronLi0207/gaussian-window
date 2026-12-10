@@ -41,6 +41,19 @@ def test_csv_preserves_headers_fields_and_record_order(tmp_path):
     assert list(map(float, second[5:])) == [3, 4, 0]
 
 
+def test_csv_preserves_an_unnamed_export_index(tmp_path):
+    path = tmp_path / "export.csv"
+    path.write_bytes(b"\xef\xbb\xbf, Lower ,upper,LOC,scale\r\n42,-inf,inf,8,2\r\n")
+
+    result = run_csv(path)
+
+    assert result.returncode == 0, result.stderr.decode("utf-8")
+    header, row = csv.reader(io.StringIO(result.stdout.decode("utf-8"), newline=""))
+    assert header == ["", " Lower ", "upper", "LOC", "scale", "mean", "variance", "log_mass"]
+    assert row[:5] == ["42", "-inf", "inf", "8", "2"]
+    assert list(map(float, row[5:])) == [8, 4, 0]
+
+
 @pytest.mark.parametrize(
     ("record", "column"),
     [
@@ -80,6 +93,46 @@ def test_csv_reports_physical_start_line_for_a_missing_field(tmp_path):
     assert_csv_error(run_csv(path), 6, "scale")
 
 
+def test_csv_reports_the_position_of_a_missing_unnamed_field(tmp_path):
+    path = tmp_path / "missing-field.csv"
+    path.write_text("lower,upper,loc,scale,\n-inf,inf,0,1\n", encoding="utf-8")
+
+    result = run_csv(path)
+
+    assert result.returncode == 2
+    assert result.stdout == b""
+    assert "line 2, column 5: missing field" in result.stderr.decode("utf-8")
+
+
+def test_csv_explains_how_to_fix_a_blank_required_value(tmp_path):
+    path = tmp_path / "missing-scale.csv"
+    path.write_text("lower,upper,loc,scale\n-1,1,0, \n", encoding="utf-8")
+
+    result = run_csv(path)
+
+    assert_csv_error(result, 2, "scale")
+    assert "missing value" in result.stderr.decode("utf-8")
+    assert "Enter a number" in result.stderr.decode("utf-8")
+
+
+@pytest.mark.parametrize("record", ['""', '"  "', '"\r\n"'])
+def test_csv_distinguishes_quoted_empty_fields_from_blank_lines(tmp_path, record):
+    path = tmp_path / "short-record.csv"
+    path.write_bytes(f"lot,lower,upper,loc,scale\r\n \t\r\n{record}\r\n".encode())
+
+    assert_csv_error(run_csv(path), 3, "lower")
+
+
+def test_csv_explains_how_to_close_an_unterminated_quote(tmp_path):
+    path = tmp_path / "unterminated-quote.csv"
+    path.write_text('lower,upper,loc,scale,note\n-1,1,0,1,"unfinished\n', encoding="utf-8")
+
+    result = run_csv(path)
+
+    assert_csv_error(result, 2, "CSV record")
+    assert "Close the field with a double quote" in result.stderr.decode("utf-8")
+
+
 def test_csv_prompts_to_quote_a_thousands_separator(tmp_path):
     path = tmp_path / "unquoted.csv"
     path.write_text("lower,upper,loc,scale\n0,1,000,500,10\n", encoding="utf-8")
@@ -89,7 +142,8 @@ def test_csv_prompts_to_quote_a_thousands_separator(tmp_path):
     assert result.stdout == b""
     (diagnostic,) = result.stderr.decode("utf-8").splitlines()
     assert "line 2, column 5" in diagnostic
-    assert "quote numbers containing commas" in diagnostic
+    assert "Match the number of fields in the header" in diagnostic
+    assert "quote fields containing commas" in diagnostic
 
 
 def assert_csv_error(result: subprocess.CompletedProcess[bytes], line: int, column: str) -> None:

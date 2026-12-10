@@ -70,10 +70,13 @@ def test_accuracy_decimal_field_roundtrips_without_binary64_projection():
         assert mp.mpf(float(row["reference_log_mass"])) != decimal
 
 
-def test_unreadable_font_uses_available_fallback(monkeypatch):
+def test_unreadable_font_uses_available_fallback(monkeypatch, tmp_path):
     import os
     import runpy
 
+    # This test needs only the bundled DejaVu fonts. Keep its cache local.
+    monkeypatch.setenv("MPLCONFIGDIR", str(tmp_path))
+    monkeypatch.setenv("MPL_IGNORE_SYSTEM_FONTS", "1")
     matplotlib = pytest.importorskip("matplotlib")
     from matplotlib import font_manager
 

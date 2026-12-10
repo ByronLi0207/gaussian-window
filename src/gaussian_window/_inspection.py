@@ -1,6 +1,7 @@
 """Conditional moments in measurement units for the CSV command."""
 
 import math
+from sys import float_info
 
 import numpy as np
 
@@ -21,19 +22,33 @@ def _width_times(lower: float, upper: float, factor: float) -> float:
     return width * factor
 
 
+def _restore_small_tilt_mean(
+    mean: float, lower: float, upper: float, loc: float, scale: float, deviation: float
+) -> float:
+    if lower < 0.0 < upper and math.isfinite(lower) and math.isfinite(upper):
+        midpoint = 0.5 * (lower + upper)
+        half_width = 0.5 * upper - 0.5 * lower
+        gap = _scaled_difference(loc, midpoint, scale)
+        if abs(gap * (half_width / scale)) <= 1e-8:
+            # About the measurement midpoint, the first-order mean shift is
+            # (loc - midpoint) * variance / scale**2. The relative correction
+            # is quadratic in the tilt, below working precision here.
+            return midpoint + (gap * deviation) * (deviation / scale)
+    return mean
+
+
 def _flat_window(
-    lower: float, upper: float, scale: float, near: float
+    lower: float, upper: float, loc: float, scale: float, near: float
 ) -> tuple[float, float, float]:
-    # If the standardized width rounds to zero, the variation in density
-    # is negligible for a finite mode. Keep the width in measurement units.
+    # A subnormal standardized width loses relative precision. Work with
+    # the measurement width and separate logarithms. At this scale any
+    # significant tilt requires a tail with an unrepresentable log mass
+    # and a measurement width whose variance underflows.
     width = upper - lower
     deviation = width / math.sqrt(12.0)
     log_density = -(0.5 * near) * near - _LOG_SQRT_2PI
-    return (
-        lower + 0.5 * width,
-        deviation * deviation,
-        log_density + math.log(width) - math.log(scale),
-    )
+    mean = _restore_small_tilt_mean(lower + 0.5 * width, lower, upper, loc, scale, deviation)
+    return mean, deviation * deviation, log_density + math.log(width) - math.log(scale)
 
 
 def _quadrature(length: float, linear: float, quadratic: float) -> tuple[_FloatArray, _FloatArray]:
@@ -49,7 +64,7 @@ def _quadrature(length: float, linear: float, quadratic: float) -> tuple[_FloatA
 
 
 def _wide_crossing(
-    left: float, right: float, loc: float, scale: float
+    left: float, right: float, lower: float, upper: float, loc: float, scale: float
 ) -> tuple[float, float, float]:
     negative, negative_weights = _quadrature(left, 0.0, 0.5)
     positive, positive_weights = _quadrature(right, 0.0, 0.5)
@@ -68,7 +83,8 @@ def _wide_crossing(
     deviation = scale * math.sqrt(float(np.dot(weights, (points - center) ** 2)) / mass)
     removed = 0.5 * (math.erfc(left / math.sqrt(2)) + math.erfc(right / math.sqrt(2)))
     log_mass = math.log1p(-removed)
-    return loc + scale * center, deviation * deviation, log_mass
+    mean = _restore_small_tilt_mean(loc + scale * center, lower, upper, loc, scale, deviation)
+    return mean, deviation * deviation, log_mass
 
 
 def _wide_tail(near: float, width: float) -> tuple[float, float, float]:
@@ -93,8 +109,8 @@ def inspection_moments(
     if lower < loc < upper:
         left = _scaled_difference(loc, lower, scale)
         right = _scaled_difference(upper, loc, scale)
-        if left == right == 0.0:
-            return _flat_window(lower, upper, scale, 0.0)
+        if left + right < float_info.min:
+            return _flat_window(lower, upper, loc, scale, 0.0)
         if max(left, right) < 1.5:
             try:
                 result = window_moments(-left, right)
@@ -102,12 +118,11 @@ def inspection_moments(
                 pass  # The public kernel enforces its exact narrow-domain boundary.
             else:
                 deviation = _width_times(lower, upper, math.sqrt(float(result.variance_u)))
-                return (
-                    loc + scale * float(result.mean),
-                    deviation * deviation,
-                    float(result.log_mass),
+                mean = _restore_small_tilt_mean(
+                    loc + scale * float(result.mean), lower, upper, loc, scale, deviation
                 )
-        return _wide_crossing(left, right, loc, scale)
+                return mean, deviation * deviation, float(result.log_mass)
+        return _wide_crossing(left, right, lower, upper, loc, scale)
 
     reflected = upper <= loc
     anchor = upper if reflected else lower
@@ -121,8 +136,8 @@ def inspection_moments(
         column = "upper" if reflected else "lower"
         raise ValueError(f"column {column!r}: standardized endpoint is out of range")
     width = _scaled_difference(upper, lower, scale)
-    if width == 0.0:
-        return _flat_window(lower, upper, scale, near)
+    if width < float_info.min:
+        return _flat_window(lower, upper, loc, scale, near)
     if width * (near + 0.5 * width) <= 1.0:
         try:
             result = window_moments_from_width(near, width)
@@ -131,7 +146,10 @@ def inspection_moments(
         else:
             offset = _width_times(lower, upper, float(result.mean_u))
             deviation = _width_times(lower, upper, math.sqrt(float(result.variance_u)))
-            return anchor + sign * offset, deviation * deviation, float(result.log_mass)
+            mean = _restore_small_tilt_mean(
+                anchor + sign * offset, lower, upper, loc, scale, deviation
+            )
+            return mean, deviation * deviation, float(result.log_mass)
     center, deviation, log_mass = _wide_tail(near, width)
     deviation *= scale
     return anchor + sign * (scale * center), deviation * deviation, log_mass

@@ -21,7 +21,15 @@ _INFINITIES = {"inf", "+inf", "-inf", "infinity", "+infinity", "-infinity"}
 
 
 def _records(source: TextIO) -> Iterator[tuple[int, list[str]]]:
-    reader = csv.reader(source, strict=True)
+    physical_line = ""
+
+    def track_lines() -> Iterator[str]:
+        nonlocal physical_line
+        for line in source:
+            physical_line = line
+            yield line
+
+    reader = csv.reader(track_lines(), strict=True)
     while True:
         line = reader.line_num + 1
         try:
@@ -29,8 +37,12 @@ def _records(source: TextIO) -> Iterator[tuple[int, list[str]]]:
         except StopIteration:
             return
         except csv.Error as exc:
-            raise ValueError(f"line {line}, column 'CSV record': {exc}") from exc
-        if row and (len(row) > 1 or row[0].strip()):
+            explanation = str(exc)
+            if explanation == "unexpected end of data":
+                explanation = "unclosed quoted field. Close the field with a double quote."
+            raise ValueError(f"line {line}, column 'CSV record': {explanation}") from exc
+        # Keep quoted empty records available for field-count validation.
+        if row and (len(row) > 1 or physical_line.strip()):
             yield line, row
 
 
@@ -39,7 +51,7 @@ def _columns(header: list[str], line: int) -> dict[str, int]:
     for index, name in enumerate(header):
         column = name.strip().casefold()
         if not column:
-            raise ValueError(f"line {line}, column {index + 1}: empty column name")
+            continue
         if column in indices:
             raise ValueError(f"line {line}, column {column!r}: duplicate column")
         if column in _OUTPUT:
@@ -54,6 +66,8 @@ def _columns(header: list[str], line: int) -> dict[str, int]:
 def _number(cell: str, line: int, column: str) -> float:
     cell = cell.strip()
     location = f"line {line}, column {column!r}"
+    if not cell:
+        raise ValueError(f"{location}: missing value. Enter a number.")
     if "," in cell:
         if not _GROUPED.fullmatch(cell):
             raise ValueError(f"{location}: expected groups of three digits after each comma")
@@ -77,11 +91,16 @@ def _process(source: TextIO, destination: TextIO) -> None:
     writer.writerow([*header, *_OUTPUT])
     for line, row in records:
         if len(row) < len(header):
-            raise ValueError(f"line {line}, column {header[len(row)].strip()!r}: missing field")
+            missing_name = header[len(row)].strip()
+            column = repr(missing_name) if missing_name else str(len(row) + 1)
+            raise ValueError(
+                f"line {line}, column {column}: missing field. "
+                "Match the number of fields in the header."
+            )
         if len(row) > len(header):
             raise ValueError(
-                f"line {line}, column {len(header) + 1}: unexpected field; "
-                "quote numbers containing commas"
+                f"line {line}, column {len(header) + 1}: unexpected field. "
+                "Match the number of fields in the header and quote fields containing commas."
             )
         lower, upper, loc, scale = (
             _number(row[indices[column]], line, column) for column in _REQUIRED
