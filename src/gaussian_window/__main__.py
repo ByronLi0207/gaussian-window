@@ -382,16 +382,30 @@ def _write_raw_report(args: argparse.Namespace, lower: str, upper: str, output: 
         reserved = REPORT_HEADERS if date_column is None else REPORT_HEADERS | {"week"}
         trace_columns: list[int] = []
         trace_keys: tuple[str, ...] = ()
+        group_headings = [name.strip() for name in args.group_by]
         if args.recheck:
             reserved = RECHECK_HEADERS
-            traces = _export_columns(header, line, list(TRACE_KEYS))
-            for label, index in zip(TRACE_KEYS, traces, strict=True):
+            traces = _export_columns(header, line, list(args.trace_columns or TRACE_KEYS))
+            labels = (
+                tuple(header[index] for index in traces)
+                if args.trace_columns is not None
+                else TRACE_KEYS
+            )
+            for label, index in zip(labels, traces, strict=True):
                 if index in (value_column, date_column):
                     raise ValueError(
                         f"line {line}, column {header[index]!r}: {label} identifies the part. "
                         "Use a different header for the reading or date."
                     )
-                if index not in key_columns:
+                if label.casefold() in reserved:
+                    raise ValueError(
+                        f"line {line}, column {label!r}: reserved recheck header. "
+                        "Choose a different --trace-columns header or rename this input column."
+                    )
+                if index in key_columns:
+                    if args.trace_columns is not None:
+                        group_headings[key_columns.index(index)] = label
+                else:
                     trace_keys += (label,)
                     trace_columns.append(index)
         for key_name in keys:
@@ -442,7 +456,6 @@ def _write_raw_report(args: argparse.Namespace, lower: str, upper: str, output: 
             )
     unit = args.unit.strip()
     if args.recheck:
-        group_headings = tuple(name.strip() for name in args.group_by)
         return write_recheck(
             output,
             ("Week", *group_headings, *trace_keys),
@@ -457,7 +470,8 @@ def _write_raw_report(args: argparse.Namespace, lower: str, upper: str, output: 
     reports = [
         summarize_group(key, unit, limits, values) for key, (limits, values) in groups.items()
     ]
-    return write_report(output, keys, reports)
+    source_files = (args.csv_file.name, args.specs.name) if date_column is not None else None
+    return write_report(output, keys, reports, source_files=source_files)
 
 
 def _scored_row(key: tuple[str, ...], fields: dict[str, str], line: int) -> ReportRow:
@@ -531,6 +545,8 @@ def _scored_report(path: Path) -> tuple[tuple[str, ...], list[ReportRow]]:
 
 def _measurement_command(args: argparse.Namespace) -> int:
     try:
+        if args.trace_columns is not None and not args.recheck:
+            raise ValueError("Use --trace-columns with --recheck.")
         raw_options = {
             "group-by": args.group_by,
             "spec-key": args.spec_key,
@@ -652,6 +668,12 @@ def main() -> int:
         action="store_true",
         help="list out-of-spec readings for recheck instead of ranking groups",
     )
+    parser.add_argument(
+        "--trace-columns",
+        nargs=3,
+        metavar=("SHIFT", "WORK_ORDER", "SERIAL"),
+        help="input headers for --recheck (default: Shift WorkOrder SerialNo)",
+    )
     parser.add_argument("--unit", help="measurement unit shared by the values and limits")
     parser.add_argument(
         "--output", type=Path, metavar="FILE", help="write the measurement report to .csv or .md"
@@ -666,6 +688,7 @@ def main() -> int:
             "value_column",
             "date_column",
             "week",
+            "trace_columns",
             "unit",
             "output",
         )

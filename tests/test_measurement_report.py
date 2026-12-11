@@ -233,8 +233,15 @@ def test_scored_csv_can_be_reranked_as_a_markdown_table(tmp_path, exports, week)
     headline, destination = result.stdout.splitlines()
     assert "LATHE-é" in headline and "below" in headline
     assert destination.startswith("Wrote ") and Path(destination.removeprefix("Wrote ")) == output
-    assert output.read_bytes() == direct.read_bytes()
     document = output.read_text(encoding="utf-8")
+    source_and_fit = (
+        "Readings from gage-export.csv. Limits from drawing-specs.csv.\n"
+        "Predicted PPM assumes a normal distribution for each group, fitted using its "
+        "sample mean and sample standard deviation.\n"
+    )
+    assert direct.read_text(encoding="utf-8") == document.replace(
+        "Observed shows", f"{source_and_fit}Observed shows", 1
+    )
     table_header = next(line for line in document.splitlines() if line.startswith("|"))
     if week is None:
         assert table_header.startswith("| Week | Machine |")
@@ -244,6 +251,25 @@ def test_scored_csv_can_be_reranked_as_a_markdown_table(tmp_path, exports, week)
         assert document.startswith(f"ISO week {week}.\n\n")
         assert document.count(week) == 1
         assert table_header.startswith("| Machine |")
+
+
+def test_weekly_markdown_escapes_source_filenames_above_the_table(tmp_path, exports):
+    raw, specs = exports
+    raw = raw.rename(tmp_path / "gage_[sample].csv")
+    specs = specs.rename(tmp_path / "drawing & limits.csv")
+    output = tmp_path / "weekly.md"
+    result = run_report(raw, specs, output, "--date-column", "MeasuredAt", "--week", "2026-W01")
+
+    assert result.returncode == 0, result.stderr
+    document = output.read_text(encoding="utf-8")
+    preamble, _, _ = document.partition("| Machine |")
+    assert preamble.count("2026-W01") == 1
+    filenames = next(line for line in preamble.splitlines() if line.startswith("Readings from"))
+    assert "[" not in filenames and " & " not in filenames
+    assert (
+        html.unescape(filenames)
+        == "Readings from gage_[sample].csv. Limits from drawing & limits.csv."
+    )
 
 
 def test_scored_csv_keeps_distinct_units_in_markdown(tmp_path, exports):
@@ -591,6 +617,137 @@ def test_recheck_keeps_shift_once_when_it_is_also_a_group_key(tmp_path, recheck_
     headings, rows = read_report(output)
     assert [name for name in headings if name.casefold() == "shift"] == ["Shift"]
     assert [row["Shift"] for row in rows] == ["A", "A", "B"]
+
+
+@pytest.fixture
+def custom_trace_exports(recheck_exports):
+    raw, specs = recheck_exports
+    original = raw.read_text(encoding="utf-8-sig")
+    raw.write_text(
+        original.replace("shifT , workORDER", "Shift Code , JobNo").replace("SerialNo", "PieceID"),
+        encoding="utf-8-sig",
+    )
+    return raw, specs
+
+
+@pytest.mark.parametrize("suffix", ["csv", "md"])
+def test_custom_trace_headers_keep_source_keys(tmp_path, custom_trace_exports, monkeypatch, suffix):
+    monkeypatch.setenv("LC_ALL", "C")
+    monkeypatch.setenv("PYTHONCOERCECLOCALE", "0")
+    monkeypatch.setenv("PYTHONUTF8", "0")
+    monkeypatch.setenv("PYTHONIOENCODING", "ascii")
+    monkeypatch.chdir(tmp_path)
+    output = tmp_path / f"recheck.{suffix}"
+    result = run_report(
+        *custom_trace_exports,
+        output.name,
+        "--date-column",
+        "timestamp",
+        "--week",
+        "2026-W01",
+        "--recheck",
+        "--trace-columns",
+        " shift code ",
+        "JOBNO",
+        "pieceid",
+        "--group-by",
+        "Machine",
+        "PartNo",
+        "SpecRev",
+        "SHIFT CODE",
+    )
+
+    assert result.returncode == 0, result.stderr
+    headline, destination = result.stdout.splitlines()
+    # Of 1248, 1249, 1251 and 1252.125, only the first and last are outside [1249, 1251].
+    assert headline == "2 of 4 readings outside limits (1 below, 1 above) in 2026-W01."
+    assert destination.startswith("Wrote ")
+    assert Path(destination.removeprefix("Wrote ")) == Path(output.name)
+    if suffix == "csv":
+        assert output.read_bytes().startswith(b"\xef\xbb\xbf")
+        headings, rows = read_report(output)
+        assert headings[:7] == [
+            "Week",
+            "Machine",
+            "PartNo",
+            "SpecRev",
+            "Shift Code",
+            "JobNo",
+            "PieceID",
+        ]
+        assert [
+            (row["Shift Code"], row["JobNo"], row["PieceID"], row["Outside limit"]) for row in rows
+        ] == [("A", "00017", "00009", "Below"), ("B", "00018", "00012", "Above")]
+    else:
+        table = [
+            line for line in output.read_text(encoding="utf-8").splitlines() if line.startswith("|")
+        ]
+        assert table[0].startswith("| Machine | PartNo | SpecRev | Shift Code | JobNo | PieceID |")
+        assert table[0].count("Shift Code") == 1
+        assert "| A | 00017 | 00009 | 2025-12-29 | 1248 | 1249 | 1251 | Below |" in table[2]
+        assert "| B | 00018 | 00012 |" in table[3] and table[3].endswith("| Above |")
+
+
+@pytest.mark.parametrize(
+    ("selection", "diagnostic"),
+    [
+        (("Shift Code", "OrderID", "PieceID"), "column 'OrderID': missing required column"),
+        (("Shift Code", "JobNo", "jobno"), "select distinct headers"),
+        (("Shift Code", "JobNo", "OD_mm"), "Use a different header for the reading or date"),
+        (("Shift Code", "JobNo", "Unit"), "column 'Unit': reserved recheck header"),
+    ],
+)
+def test_custom_trace_rejects_invalid_headers(
+    tmp_path, custom_trace_exports, selection, diagnostic
+):
+    raw, specs = custom_trace_exports
+    if "Unit" in selection:
+        header, *rows = raw.read_text(encoding="utf-8-sig").splitlines()
+        unit_rows = [f"{row},mm" if row else row for row in rows]
+        raw.write_text("\n".join([f"{header},Unit", *unit_rows]) + "\n", encoding="utf-8-sig")
+    output = tmp_path / "recheck.csv"
+    result = run_report(
+        raw, specs, output, "--date-column", "timestamp", "--recheck", "--trace-columns", *selection
+    )
+
+    assert result.returncode == 2 and not result.stdout
+    assert "rolling.csv: line 1, column " in result.stderr and diagnostic in result.stderr
+    assert not output.exists()
+
+
+def test_custom_trace_requires_recheck(tmp_path, custom_trace_exports):
+    output = tmp_path / "rank.csv"
+    result = run_report(
+        *custom_trace_exports, output, "--trace-columns", "Shift Code", "JobNo", "PieceID"
+    )
+
+    assert result.returncode == 2 and not result.stdout
+    assert "Use --trace-columns with --recheck." in result.stderr
+    assert not output.exists()
+
+
+def test_custom_trace_reports_missing_key_on_outside_row(tmp_path, custom_trace_exports):
+    raw, specs = custom_trace_exports
+    original = raw.read_text(encoding="utf-8-sig")
+    raw.write_text(original.replace(",00009,", ",,"), encoding="utf-8-sig")
+    output = tmp_path / "recheck.md"
+    output.write_text("Earlier report.\n", encoding="utf-8")
+    result = run_report(
+        raw,
+        specs,
+        output,
+        "--date-column",
+        "timestamp",
+        "--recheck",
+        "--trace-columns",
+        "Shift Code",
+        "JobNo",
+        "PieceID",
+    )
+
+    assert result.returncode == 2 and not result.stdout
+    assert "rolling.csv: line 3, column 'PieceID': enter a key value." in result.stderr
+    assert output.read_text(encoding="utf-8") == "Earlier report.\n"
 
 
 @pytest.mark.parametrize(

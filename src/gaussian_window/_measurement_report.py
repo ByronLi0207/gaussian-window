@@ -155,7 +155,13 @@ def _markdown_row(cells: tuple[object, ...]) -> str:
     return "| " + " | ".join(str(cell).translate(_MARKDOWN_ESCAPES) for cell in cells) + " |\n"
 
 
-def _markdown_report(destination: IO[str], keys: tuple[str, ...], rows: list[ReportRow]) -> None:
+def _markdown_report(
+    destination: IO[str],
+    keys: tuple[str, ...],
+    rows: list[ReportRow],
+    *,
+    source_files: tuple[str, str] | None,
+) -> None:
     first_column = 0
     if keys[0] == "Week":
         week = rows[0].key[0]
@@ -174,6 +180,13 @@ def _markdown_report(destination: IO[str], keys: tuple[str, ...], rows: list[Rep
     if not show_unit:
         unit = rows[0].unit.translate(_MARKDOWN_ESCAPES)
         destination.write(f"Limits in {unit}.\n")
+    if source_files is not None:
+        readings, specs = (name.translate(_MARKDOWN_ESCAPES) for name in source_files)
+        destination.write(f"Readings from {readings}. Limits from {specs}.\n")
+        destination.write(
+            "Predicted PPM assumes a normal distribution for each group, fitted using its "
+            "sample mean and sample standard deviation.\n"
+        )
     destination.write("Observed shows out-of-spec count / sample count (below, above).\n\n")
     destination.write(_markdown_row(header))
     destination.write(_markdown_row(("---",) * len(header)))
@@ -252,11 +265,17 @@ def write_recheck(
     return conclusion
 
 
-def write_report(output: Path, keys: tuple[str, ...], rows: list[ReportRow]) -> str:
+def write_report(
+    output: Path,
+    keys: tuple[str, ...],
+    rows: list[ReportRow],
+    *,
+    source_files: tuple[str, str] | None = None,
+) -> str:
     rows.sort(key=lambda row: row.prediction.total_ppm if row.prediction else -1, reverse=True)
     with _report_destination(output) as destination:
         if output.suffix.casefold() == ".md":
-            _markdown_report(destination, keys, rows)
+            _markdown_report(destination, keys, rows, source_files=source_files)
         else:
             _csv_report(destination, keys, rows)
 

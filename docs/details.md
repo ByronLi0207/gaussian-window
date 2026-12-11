@@ -132,15 +132,13 @@ A group with one reading has no sample standard deviation. A group of identical 
 
 Both formats sort by predicted total PPM, highest first. To keep leading zeros in identifiers, import the CSV into Excel and set the key columns to Text.
 
-Use `--output shaft-week.md` in the first command to write a table you can paste into a weekly report. Markdown shows a single ISO week above the table and keeps the `Week` column when the report spans multiple weeks. Weekly CSV reports keep the `Week` column for merging across weeks. To use the same Markdown format with `shaft-week.csv` from that command, run this from the same directory.
-
-```sh
-gaussian-window shaft-week.csv --output shaft-week.md
-```
+Use `--output shaft-week.md` in the first command to write a table you can paste into a weekly report. Above the table are the readings and limits file names, the unit and the normal fit used for the predictions. Markdown shows a single ISO week above the table and keeps the `Week` column when the report spans multiple weeks. Weekly CSV reports keep the `Week` column for merging across weeks.
 
 ISO week 2026-W49.
 
 Limits in mm.
+Readings from gage-export.csv. Limits from shaft-specs.csv.
+Predicted PPM assumes a normal distribution for each group, fitted using its sample mean and sample standard deviation.
 Observed shows out-of-spec count / sample count (below, above).
 
 | Machine | PartNo | SpecRev | LSL | USL | Observed | Predicted total (PPM) | Ppk |
@@ -148,6 +146,12 @@ Observed shows out-of-spec count / sample count (below, above).
 | LATHE-03 | SFT-25 | C | 24.950 | 25.050 | 2/12 (2, 0) | 130660 (below) | 0.374 |
 | LATHE-02 | SFT-25 | C | 24.950 | 25.050 | 1/12 (0, 1) | 106468 (above) | 0.415 |
 | LATHE-01 | SFT-25 | C | 24.950 | 25.050 | 0/12 (0, 0) | 186.802 (equal tails) | 1.25 |
+
+If you already have `shaft-week.csv`, you can build the same table from its rows. Use the original files to include their names and the fit description above the table.
+
+```sh
+gaussian-window shaft-week.csv --output shaft-week.md
+```
 
 ### List readings for recheck
 
@@ -171,7 +175,7 @@ Week,Machine,PartNo,SpecRev,Shift,WorkOrder,SerialNo,Timestamp,Reading,Lower lim
 2026-W49,CNC-07,A-250,F,B,WO-49071B,07-00111,2026-11-30T14:17:00,25.057,24.950,25.050,Above,mm
 ```
 
-Set `--date-column` and include `Shift`, `WorkOrder` and `SerialNo` in the readings file. The list uses your `--group-by` names and keeps the original key values and timestamps. Rows follow input order. Readings on either limit are within spec. A week with readings all within spec produces a CSV header with no data rows. If the selected week has no readings, check the dates or pick a different week.
+Set `--date-column`. The default trace headers are `Shift`, `WorkOrder` and `SerialNo`. The list uses your `--group-by` names and keeps the original key values and timestamps. Rows follow input order. Readings on either limit are within spec. A week with readings all within spec produces a CSV header with no data rows. If the selected week has no readings, check the dates or pick a different week.
 
 Use `--output shaft-recheck.md` for a Markdown table with the unit, source file names and any selected week above it. Omit `--week` to list all weeks and keep `Week` as a table column. The CSV always includes `Week`.
 
@@ -181,6 +185,40 @@ To rank the same week, remove `--recheck` and use `--output shaft-week.md` in th
 Highest predicted total: 2026-W49 / CNC-07 / A-250 / F, 124764 PPM (mostly above the upper limit).
 Wrote shaft-week.md
 ```
+
+### Recheck with your export headers
+
+Use `--trace-columns` with `--recheck` to name the shift, work order and piece ID columns in that order. Matching ignores case and surrounding spaces. The output keeps the headers from the readings file and the original key values. A trace column used in `--group-by` appears once. Quote any header that contains spaces.
+
+This synthetic example has 48 shaft diameter readings from two lathes and two shifts. The upper limit for OD-320 tightens from 32.040 to 32.035 mm when the drawing changes from B to C. [Example readings](../examples/mes-od.csv) · [Example drawing limits](../examples/drawing-limits.csv)
+
+```sh
+gaussian-window examples/mes-od.csv --specs examples/drawing-limits.csv \
+  --group-by Cell Item DrawingRev --spec-key Item DrawingRev \
+  --value-column OD_mm --date-column Stamp --unit mm \
+  --lower-column LSL_mm --upper-column USL_mm --week 2026-W50 \
+  --recheck --trace-columns ShiftCode JobNo PieceID --output mes-recheck.md
+```
+
+```text
+4 of 24 readings outside limits (1 below, 3 above) in 2026-W50.
+Wrote mes-recheck.md
+```
+
+4 of 24 readings outside limits (1 below, 3 above) in 2026-W50.
+
+Readings and limits in mm.
+
+Readings from mes-od.csv. Limits from drawing-limits.csv.
+
+| Cell | Item | DrawingRev | ShiftCode | JobNo | PieceID | Timestamp | Reading | Lower limit | Upper limit | Outside limit |
+| --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- |
+| LATHE-17 | OD-250 | D | A | J500171 | 000518 | 2026-12-07T12:13:00 | 24.947 | 24.950 | 25.050 | Below |
+| LATHE-12 | OD-320 | C | B | J500122 | 000521 | 2026-12-07T14:10:00 | 32.039 | 31.960 | 32.035 | Above |
+| LATHE-12 | OD-320 | C | B | J500122 | 000523 | 2026-12-07T15:25:00 | 32.037 | 31.960 | 32.035 | Above |
+| LATHE-12 | OD-320 | C | B | J500122 | 000525 | 2026-12-07T16:40:00 | 32.036 | 31.960 | 32.035 | Above |
+
+Choose `--output mes-recheck.csv` for Excel. Import the CSV and set `PieceID` to Text to keep leading zeros. [Excel import steps](https://support.microsoft.com/en-gb/excel/keeping-leading-zeros-and-large-numbers)
 
 ## Use the browser calculator
 
