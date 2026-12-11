@@ -10,7 +10,7 @@ import sys
 import tempfile
 from collections.abc import Iterator
 from contextlib import contextmanager
-from datetime import date, datetime
+from datetime import datetime
 from decimal import Decimal
 from itertools import combinations
 from pathlib import Path
@@ -26,6 +26,7 @@ from ._measurement_report import (
     TRACE_KEYS,
     Prediction,
     ReportRow,
+    is_iso_week,
     summarize_group,
     write_recheck,
     write_report,
@@ -330,13 +331,8 @@ def _week(cell: str, line: int, column: str) -> str:
 
 
 def _iso_week(value: str) -> str:
-    if re.fullmatch(r"[0-9]{4}-W[0-9]{2}", value):
-        try:
-            date.fromisocalendar(int(value[:4]), int(value[-2:]), 1)
-        except ValueError:
-            pass
-        else:
-            return value
+    if is_iso_week(value):
+        return value
     raise argparse.ArgumentTypeError(
         f"{value!r}: use a valid ISO week in YYYY-Www form, like 2026-W49."
     )

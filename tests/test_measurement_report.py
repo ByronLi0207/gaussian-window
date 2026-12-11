@@ -168,19 +168,30 @@ def test_measurement_markdown_ranks_and_labels_observed_counts(tmp_path, exports
 
 def test_measurement_markdown_keeps_existing_keys_that_match_short_headings(tmp_path, exports):
     raw, specs = exports
-    raw.write_text("lSl,uSl,Observed,OD_mm\n002,0007,D,1249\n", encoding="utf-8")
+    raw.write_text("Week,lSl,uSl,Observed,OD_mm\n2026-W00,002,0007,D,1249\n", encoding="utf-8")
     specs.write_text("uSl,Observed,LSL_mm,USL_mm\n0007,D,1247,1253\n", encoding="utf-8")
     output = tmp_path / "weekly.md"
     result = run_report(
-        raw, specs, output, "--group-by", "LSL", "USL", "Observed", "--spec-key", "USL", "Observed"
+        raw,
+        specs,
+        output,
+        "--group-by",
+        "Week",
+        "LSL",
+        "USL",
+        "Observed",
+        "--spec-key",
+        "USL",
+        "Observed",
     )
 
     assert result.returncode == 0, result.stderr
-    table_header = output.read_text(encoding="utf-8").splitlines()[3]
+    _, _, _, table_header, _, row = output.read_text(encoding="utf-8").splitlines()
     assert table_header == (
-        "| lSl | uSl | Observed | Lower limit | Upper limit | "
+        "| Week | lSl | uSl | Observed | Lower limit | Upper limit | "
         "Observed out of spec (below, above) | Predicted total (PPM) | Ppk |"
     )
+    assert row.startswith("| 2026-W00 |")
 
 
 def test_measurement_reads_bom_with_non_ascii_keys_in_c_locale(tmp_path, exports, monkeypatch):
@@ -199,15 +210,19 @@ def test_measurement_reads_bom_with_non_ascii_keys_in_c_locale(tmp_path, exports
     assert worst["Machine"] == " LATHE-é "
 
 
-def test_scored_csv_can_be_reranked_as_a_markdown_table(tmp_path, exports):
+@pytest.mark.parametrize("week", [None, "2026-W01"], ids=["multiple-weeks", "single-week"])
+def test_scored_csv_can_be_reranked_as_a_markdown_table(tmp_path, exports, week):
     scored = tmp_path / "scored.csv"
     direct = tmp_path / "direct.md"
-    date = ("--date-column", "MeasuredAt")
+    date_options = ("--date-column", "MeasuredAt")
+    if week is not None:
+        date_options += ("--week", week)
     for path in (scored, direct):
-        result = run_report(*exports, path, *date)
+        result = run_report(*exports, path, *date_options)
         assert result.returncode == 0, result.stderr
     with scored.open(encoding="utf-8-sig", newline="") as stream:
         header, first, second, *rest = csv.reader(stream)
+    assert header[0] == "Week"
     with scored.open("w", encoding="utf-8", newline="") as stream:
         csv.writer(stream).writerows([header, second, first, *rest])
 
@@ -219,6 +234,16 @@ def test_scored_csv_can_be_reranked_as_a_markdown_table(tmp_path, exports):
     assert "LATHE-é" in headline and "below" in headline
     assert destination.startswith("Wrote ") and Path(destination.removeprefix("Wrote ")) == output
     assert output.read_bytes() == direct.read_bytes()
+    document = output.read_text(encoding="utf-8")
+    table_header = next(line for line in document.splitlines() if line.startswith("|"))
+    if week is None:
+        assert table_header.startswith("| Week | Machine |")
+        assert "ISO week" not in document
+        assert "| 2025-W52 |" in document and "| 2026-W01 |" in document
+    else:
+        assert document.startswith(f"ISO week {week}.\n\n")
+        assert document.count(week) == 1
+        assert table_header.startswith("| Machine |")
 
 
 def test_scored_csv_keeps_distinct_units_in_markdown(tmp_path, exports):

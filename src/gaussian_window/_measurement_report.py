@@ -1,9 +1,11 @@
 """Write ranked inspection reports and out-of-spec recheck lists."""
 
 import csv
+import re
 from collections.abc import Iterator
 from contextlib import contextmanager
 from dataclasses import dataclass
+from datetime import date
 from decimal import Decimal
 from pathlib import Path
 from statistics import mean, stdev
@@ -39,6 +41,16 @@ RECHECK_HEADERS = frozenset(name.casefold() for name in ("Week", *RECHECK_FIELDS
 _MARKDOWN_ESCAPES = str.maketrans(
     {character: f"&#{ord(character)};" for character in "&<>\\|`*_[]"} | {"\n": " ", "\r": " "}
 )
+
+
+def is_iso_week(value: str) -> bool:
+    if not re.fullmatch(r"[0-9]{4}-W[0-9]{2}", value):
+        return False
+    try:
+        date.fromisocalendar(int(value[:4]), int(value[-2:]), 1)
+    except ValueError:
+        return False
+    return True
 
 
 @dataclass(frozen=True)
@@ -95,7 +107,6 @@ class ReportRow:
     def markdown_cells(self, *, show_unit: bool) -> tuple[object, ...]:
         model = self.prediction
         return (
-            *self.key,
             *((self.unit,) if show_unit else ()),
             self.lower,
             self.upper,
@@ -145,6 +156,13 @@ def _markdown_row(cells: tuple[object, ...]) -> str:
 
 
 def _markdown_report(destination: IO[str], keys: tuple[str, ...], rows: list[ReportRow]) -> None:
+    first_column = 0
+    if keys[0] == "Week":
+        week = rows[0].key[0]
+        if is_iso_week(week) and all(row.key[0] == week for row in rows):
+            destination.write(f"ISO week {week}.\n\n")
+            first_column = 1
+    keys = keys[first_column:]
     units = {row.unit for row in rows}
     show_unit = len(units) > 1
     key_names = {key.casefold() for key in keys}
@@ -159,7 +177,10 @@ def _markdown_report(destination: IO[str], keys: tuple[str, ...], rows: list[Rep
     destination.write("Observed shows out-of-spec count / sample count (below, above).\n\n")
     destination.write(_markdown_row(header))
     destination.write(_markdown_row(("---",) * len(header)))
-    destination.writelines(_markdown_row(row.markdown_cells(show_unit=show_unit)) for row in rows)
+    destination.writelines(
+        _markdown_row((*row.key[first_column:], *row.markdown_cells(show_unit=show_unit)))
+        for row in rows
+    )
 
 
 def _csv_report(destination: IO[str], keys: tuple[str, ...], rows: list[ReportRow]) -> None:

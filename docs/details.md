@@ -76,19 +76,6 @@ SH-18,"1,250.390","1,250.395","1,250.00",0.125,0.011540950544391576,999095.74480
 
 Use `--prefix model_` to label the estimates in a batch handoff.
 
-```sh
-gaussian-window examples/inspection-windows.csv --quality --prefix model_
-```
-
-The header and the SH-18 row of the output:
-
-```csv
-lot,Lower,Upper,Loc,Scale,model_yield_pct,model_below_ppm,model_above_ppm
-SH-18,"1,250.390","1,250.395","1,250.00",0.125,0.011540950544391576,999095.7448001802,788.8456943759683
-```
-
-For SH-18, the normal model estimates 0.01154% within spec, about 999,096 PPM below spec and 789 PPM above spec. These estimates use the supplied process mean and standard deviation and assume a stable normal process.
-
 ## Map your CSV headers
 
 Run from the root of a cloned repository. The column options select the three quality columns. Add `--details` to include the conditional statistics. This synthetic fill-weight export uses grams. [Example CSV](../examples/quality-export.csv)
@@ -145,20 +132,22 @@ A group with one reading has no sample standard deviation. A group of identical 
 
 Both formats sort by predicted total PPM, highest first. To keep leading zeros in identifiers, import the CSV into Excel and set the key columns to Text.
 
-Use `--output shaft-week.md` in the first command to write a table you can paste into a weekly report. To use the same format with `shaft-week.csv` from that command, run this from the same directory.
+Use `--output shaft-week.md` in the first command to write a table you can paste into a weekly report. Markdown shows a single ISO week above the table and keeps the `Week` column when the report spans multiple weeks. Weekly CSV reports keep the `Week` column for merging across weeks. To use the same Markdown format with `shaft-week.csv` from that command, run this from the same directory.
 
 ```sh
 gaussian-window shaft-week.csv --output shaft-week.md
 ```
 
+ISO week 2026-W49.
+
 Limits in mm.
 Observed shows out-of-spec count / sample count (below, above).
 
-| Week | Machine | PartNo | SpecRev | LSL | USL | Observed | Predicted total (PPM) | Ppk |
-| --- | --- | --- | --- | --- | --- | --- | --- | --- |
-| 2026-W49 | LATHE-03 | SFT-25 | C | 24.950 | 25.050 | 2/12 (2, 0) | 130660 (below) | 0.374 |
-| 2026-W49 | LATHE-02 | SFT-25 | C | 24.950 | 25.050 | 1/12 (0, 1) | 106468 (above) | 0.415 |
-| 2026-W49 | LATHE-01 | SFT-25 | C | 24.950 | 25.050 | 0/12 (0, 0) | 186.802 (equal tails) | 1.25 |
+| Machine | PartNo | SpecRev | LSL | USL | Observed | Predicted total (PPM) | Ppk |
+| --- | --- | --- | --- | --- | --- | --- | --- |
+| LATHE-03 | SFT-25 | C | 24.950 | 25.050 | 2/12 (2, 0) | 130660 (below) | 0.374 |
+| LATHE-02 | SFT-25 | C | 24.950 | 25.050 | 1/12 (0, 1) | 106468 (above) | 0.415 |
+| LATHE-01 | SFT-25 | C | 24.950 | 25.050 | 0/12 (0, 0) | 186.802 (equal tails) | 1.25 |
 
 ### List readings for recheck
 

@@ -54,6 +54,8 @@ After [installation](#install), run these examples from the root of the cloned r
 | [Estimate wafer yield from real data](docs/case-furnace.md#estimate-yield) | `gaussian-window examples/furnace-input.csv --quality` |
 | [Open the calculator on macOS](docs/details.md#use-the-browser-calculator) | `open docs/index.html` |
 
+After ranking the gage groups, [list individual readings for recheck](docs/details.md#list-readings-for-recheck).
+
 See the [usage guide](docs/details.md) for full commands and example outputs.
 
 The guide also covers [CSV input and assumptions](docs/details.md#prepare-a-csv), [numerical limits](docs/details.md#limitations) and [validation](docs/details.md#validation). The derivation is in the [technical note](paper/technical-note.md).
