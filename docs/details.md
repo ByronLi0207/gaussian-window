@@ -112,6 +112,7 @@ gaussian-window examples/gage-export.csv --specs examples/shaft-specs.csv \
 
 ```text
 Highest predicted total: 2026-W49 / LATHE-03 / SFT-25 / C, 130660 PPM (mostly below the lower limit).
+Predicted PPM and Ppk are point estimates. Rankings based on few readings per group are unreliable.
 Wrote shaft-week.csv
 ```
 
@@ -126,7 +127,9 @@ Each row covers one machine, part and drawing revision for the ISO week. Use one
 
 Use UTF-8, decimal points and quoted thousands separators. Blank lines are accepted. The date column accepts ISO dates and timestamps, or dates such as `12/02/2026` and `2026/12/02` with an optional time such as `15:25:00`. Add `--week 2026-W49` to rank only that ISO week. Supply `--date-column` with `--week`. Omit `--date-column` to pool all dates within each group.
 
-The CSV includes the observed counts, limits, unit, sample mean and sample standard deviation. Readings on either limit are within spec. Predicted parts per million (PPM) come from a normal model fitted with the sample mean and sample standard deviation. Ppk is the smaller of `(mean - lower limit) / (3 × sample SD)` and `(upper limit - mean) / (3 × sample SD)`. Check process stability and normal fit before acting on the ranks.
+The CSV includes the observed counts, limits, unit, sample mean and sample standard deviation. Readings on either limit are within spec. Predicted parts per million (PPM) come from a normal model fitted with the sample mean and sample standard deviation. Ppk is the smaller of `(mean - lower limit) / (3 × sample SD)` and `(upper limit - mean) / (3 × sample SD)`.
+
+Even for stable, normally distributed processes, PPM and Ppk estimates can vary widely from one small sample to the next. With 12 readings per machine in this example, use the ranking to prioritize follow-up. Check process stability and normal fit and collect more independent readings before judging capability. [Process capability guidance](https://www.itl.nist.gov/div898/handbook/pmc/section1/pmc16.htm)
 
 A group with one reading has no sample standard deviation. A group with several identical readings has a sample standard deviation of zero. Both groups show observed counts and appear after groups with predictions. Their predicted PPM and Ppk cells are blank. The CSV leaves out `Sample SD` if every group's value is blank. It leaves out the predicted PPM and Ppk columns if no group has a prediction.
 
@@ -140,6 +143,8 @@ Limits in mm.
 Readings from gage-export.csv. Limits from shaft-specs.csv.
 Predicted PPM assumes a normal distribution for each group, fitted using its sample mean and sample standard deviation.
 Observed shows out-of-spec count / sample count (below, above).
+
+Predicted PPM and Ppk are point estimates. Rankings based on few readings per group are unreliable.
 
 | Machine | PartNo | SpecRev | LSL | USL | Observed | Predicted total (PPM) | Ppk |
 | --- | --- | --- | --- | --- | --- | --- | --- |
@@ -183,6 +188,7 @@ To rank the same week, remove `--recheck` and use `--output shaft-week.md` in th
 
 ```text
 Highest predicted total: 2026-W49 / CNC-07 / A-250 / F, 124764 PPM (mostly above the upper limit).
+Predicted PPM and Ppk are point estimates. Rankings based on few readings per group are unreliable.
 Wrote shaft-week.md
 ```
 

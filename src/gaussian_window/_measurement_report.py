@@ -18,6 +18,10 @@ from ._inspection import _tail_ppm
 
 PPM_FIELDS = ("Predicted below (PPM)", "Predicted above (PPM)", "Predicted total (PPM)")
 PREDICTION_FIELDS = (*PPM_FIELDS, "Ppk")
+_RANKING_CAUTION = (
+    "Predicted PPM and Ppk are point estimates. "
+    "Rankings based on few readings per group are unreliable."
+)
 STABILITY = "Stability"
 STABILITY_VALUES = {label.casefold(): label for label in ("Confirmed", "Out of control", "Pending")}
 CSV_FIELDS = (
@@ -257,6 +261,8 @@ def _markdown_report(
         )
     if not handoff:
         destination.write("Observed shows out-of-spec count / sample count (below, above).\n\n")
+        if rows[0].prediction is not None:
+            destination.write(f"{_RANKING_CAUTION}\n\n")
     _write_table(
         destination,
         header,
@@ -442,4 +448,4 @@ def _report_conclusion(first: ReportRow) -> str:
     conclusion = f"Highest predicted total: {label}, {model.total_ppm:.6g} PPM ({side})."
     if first.stability is not None:
         conclusion += f" Stability: {first.stability}."
-    return conclusion
+    return f"{conclusion}\n{_RANKING_CAUTION}"

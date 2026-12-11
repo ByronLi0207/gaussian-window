@@ -80,13 +80,43 @@ def read_report(path):
         return rows.fieldnames, list(rows)
 
 
+@pytest.mark.parametrize("report_kind", ["csv", "markdown", "reranked"])
+def test_small_sample_ranking_cautions_in_terminal_and_markdown(tmp_path, report_kind):
+    examples = Path(__file__).resolve().parents[1] / "examples"
+    scored = tmp_path / "shaft-week.csv"
+    output = scored if report_kind == "csv" else tmp_path / "shaft-week.md"
+    result = run_report(
+        examples / "gage-export.csv",
+        examples / "shaft-specs.csv",
+        scored if report_kind == "reranked" else output,
+        "--date-column",
+        "MeasuredAt",
+    )
+    assert result.returncode == 0, result.stderr
+    if report_kind == "reranked":
+        result = run_cli(scored, "--output", output)
+        assert result.returncode == 0, result.stderr
+
+    caveat = (
+        "Predicted PPM and Ppk are point estimates. "
+        "Rankings based on few readings per group are unreliable."
+    )
+    if output.suffix == ".md":
+        preamble, _, _ = output.read_text(encoding="utf-8").partition("| Machine |")
+        assert caveat in preamble
+    lines = result.stdout.splitlines()
+    assert lines[0].startswith("Highest predicted total: 2026-W49 / LATHE-03 /")
+    assert lines[1:2] == [caveat]
+    assert lines[-1].startswith("Wrote ") and Path(lines[-1].removeprefix("Wrote ")) == output
+
+
 def test_measurement_csv_joins_by_revision_and_checks_observed_and_normal_tails(tmp_path, exports):
     output = tmp_path / "shaft-week.csv"
     result = run_report(*exports, output, "--date-column", "MeasuredAt")
 
     assert result.returncode == 0, result.stderr
     assert not result.stderr
-    headline, destination = result.stdout.splitlines()
+    headline, _, destination = result.stdout.splitlines()
     assert "LATHE-é" in headline and "below" in headline and "PPM" in headline
     assert destination.startswith("Wrote ") and Path(destination.removeprefix("Wrote ")) == output
     assert output.read_bytes().startswith(b"\xef\xbb\xbf")
@@ -145,12 +175,11 @@ def test_measurement_markdown_ranks_and_labels_observed_counts(tmp_path, exports
 
     assert result.returncode == 0, result.stderr
     assert not result.stderr
-    units, observed, blank, header, rule, worst, runner_up, constant, single = output.read_text(
-        encoding="utf-8"
-    ).splitlines()
+    preamble, _, table = output.read_text(encoding="utf-8").split("\n\n", maxsplit=2)
+    units, observed = preamble.splitlines()
+    header, rule, worst, runner_up, constant, single = table.splitlines()
     assert units == "Limits in mm."
     assert observed == "Observed shows out-of-spec count / sample count (below, above)."
-    assert not blank
     assert header == (
         "| Machine | PartNo | SpecRev | LSL | USL | Observed | Predicted total (PPM) | Ppk |"
     )
@@ -230,7 +259,7 @@ def test_scored_csv_can_be_reranked_as_a_markdown_table(tmp_path, exports, week)
     result = run_cli(scored, "--output", output)
 
     assert result.returncode == 0, result.stderr
-    headline, destination = result.stdout.splitlines()
+    headline, _, destination = result.stdout.splitlines()
     assert "LATHE-é" in headline and "below" in headline
     assert destination.startswith("Wrote ") and Path(destination.removeprefix("Wrote ")) == output
     document = output.read_text(encoding="utf-8")
@@ -287,10 +316,9 @@ def test_scored_csv_keeps_distinct_units_in_markdown(tmp_path, exports):
     result = run_cli(scored, "--output", output)
 
     assert result.returncode == 0, result.stderr
-    observed, blank, header, rule, worst, runner_up, *_ = output.read_text(
-        encoding="utf-8"
-    ).splitlines()
-    assert observed.startswith("Observed shows") and not blank
+    observed, _, table = output.read_text(encoding="utf-8").split("\n\n", maxsplit=2)
+    header, rule, worst, runner_up, *_ = table.splitlines()
+    assert observed.startswith("Observed shows")
     assert "| Unit | LSL | USL |" in header
     assert "| C | mm | 1249 | 1252 |" in worst
     assert "| D | in|alt | 1247 | 1253 |" in html.unescape(runner_up)
@@ -375,6 +403,7 @@ def test_measurement_report_explains_when_no_group_can_be_modeled(tmp_path, expo
     result = run_cli(output, "--output", markdown)
     assert result.returncode == 0, result.stderr
     assert markdown.read_bytes() == direct.read_bytes()
+    assert "Rankings based on few readings" not in markdown.read_text(encoding="utf-8")
 
 
 def test_measurement_tied_predictions_keep_source_order_and_report_upper_risk(tmp_path, exports):

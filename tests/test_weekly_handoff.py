@@ -104,7 +104,7 @@ def test_weekly_csv_keeps_spc_observed_counts_and_fitted_values(tmp_path, export
     result = run_weekly(exports, scored.name, "--spc-status", exports[-1])
 
     assert result.returncode == 0, result.stderr
-    conclusion, destination = result.stdout.splitlines()
+    conclusion, _, destination = result.stdout.splitlines()
     assert "007" in conclusion and "PPM" in conclusion and "Out of control" in conclusion
     assert destination.startswith("Wrote ") and Path(destination.removeprefix("Wrote ")) == Path(
         scored.name
