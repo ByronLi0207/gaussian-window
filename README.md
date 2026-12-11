@@ -2,6 +2,8 @@
 
 Estimate what share of parts from a normal process meets inspection limits and how those parts vary.
 
+[Open the calculator](https://byronli0207.github.io/gaussian-window/).
+
 ## Score inspection limits from a CSV
 
 After [installation](#install), run this command from the checkout to score the [example CSV](examples/inspection-windows.csv).
