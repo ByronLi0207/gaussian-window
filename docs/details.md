@@ -222,9 +222,11 @@ Choose `--output mes-recheck.csv` for Excel. Import the CSV and set `PieceID` to
 
 ### Prepare a weekly shift handoff
 
-Use `--readings` for each additional export. Each file uses the same mapped headers. Pass each shift export once. If two files have identical contents, the terminal names both files and the report counts both. Remove one from the command to count it once. Use `--handoff` with an ISO week to write one Markdown file with the group summary and the readings to recheck.
+Use `--readings` for each additional export. Each file uses the same mapped headers. Pass each shift export once. If two files have identical contents, the terminal names both files and the report counts both. Remove one from the command to count it once. Use `--handoff` with an ISO week to write a Markdown report. The terminal starts with the count outside the limits. The report lists the groups with the highest observed share outside the limits first.
 
-Supply the outside diameters in mm, a drawing limits CSV, and the control-chart decisions for the selected week. The decision CSV needs every `--group-by` header plus `Status`. Use one row per group with `Confirmed`, `Out of control` or `Pending`. Keep case and leading zeros. An exact group key takes priority, and surrounding spaces are ignored when they leave a single matching group. The terminal and Markdown report list decision rows with no clear match in the selected week. Missing decisions show as `Pending`. Use PPM and Ppk for capability only after stability and normal fit are confirmed. [Process capability guidance](https://www.itl.nist.gov/div898/handbook/pmc/section1/pmc16.htm)
+Supply the readings, a specification CSV and the SPC decisions for the selected week. The decision CSV needs every `--group-by` header plus `Status`. Use one row per group. Enter `Confirmed` when your review finds the group stable and the normal fit adequate. Enter `Out of control` when the group is unstable. Use `Pending` when the review is incomplete or the fit needs more work. Only confirmed groups with an available fit show predicted PPM and Ppk in the handoff. [Process capability guidance](https://www.itl.nist.gov/div898/handbook/pmc/section1/pmc16.htm)
+
+Keep case and leading zeros in the group keys. An exact group key takes priority, and surrounding spaces are ignored when they leave a single matching group. The terminal and Markdown report list decision rows with no clear match in the selected week. Missing decisions show as `Pending`.
 
 These synthetic exports contain 1,200 readings from three lathes, two shifts and two weeks, with five pieces per sample. Drawing revision F tightens the OD-250 upper limit from 25.050 to 25.040 mm. [Shift A](../examples/mes-week-shift-a.csv), [shift B](../examples/mes-week-shift-b.csv), [limits](../examples/mes-week-limits.csv) and [SPC decisions](../examples/mes-week-spc.csv).
 
@@ -238,17 +240,16 @@ gaussian-window examples/mes-week-shift-a.csv --readings examples/mes-week-shift
 ```
 
 ```text
-Highest predicted total: 2026-W50 / LATHE-07 / OD-250 / F / B, 287324 PPM (mostly above the upper limit). Stability: Out of control.
 31 of 600 readings outside limits (5 below, 26 above).
 Wrote mes-week.md
 ```
 
 The file starts with the selected week, units, measurement column and input file names. Here are two rows from the group summary.
 
-| Cell | Item | DrawingRev | ShiftCode | LSL | USL | Observed | Predicted total (PPM) | Ppk | Stability |
+| Cell | Item | DrawingRev | ShiftCode | Lower limit | Upper limit | Outside / checked (below, above) | Predicted total (PPM) | Ppk | SPC review |
 | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- |
-| LATHE-07 | OD-250 | F | B | 24.950 | 25.040 | 26/100 (0, 26) | 287324 (above) | 0.187 | Out of control |
-| LATHE-16 | OD-320 | C | B | 31.965 | 32.040 | 0/100 (0, 0) | 2811.25 (below) | 0.986 | Pending |
+| LATHE-07 | OD-250 | F | B | 24.950 | 25.040 | 26/100 (0, 26) | — | — | Out of control |
+| LATHE-16 | OD-320 | C | B | 31.965 | 32.040 | 0/100 (0, 0) | — | — | Pending |
 
 The recheck table keeps the work order, piece, sample and gage IDs so a lead can find the piece. Here is one row.
 
@@ -257,6 +258,46 @@ The recheck table keeps the work order, piece, sample and gage IDs so a lead can
 | LATHE-07 | OD-250 | F | B | WO-5007B1 | 001335 | S50-07-B-03 | MIC-12 | 2026-12-07T19:02:48 | 25.044 | 24.950 | 25.040 | Above |
 
 For a group summary alone, omit `--handoff` and `--trace-columns` and choose a `.csv` or `.md` output. For a handoff before the control-chart review, omit `--spc-status` and all groups show `Pending`.
+
+#### Export a weekly filling report and recheck CSV
+
+This synthetic example covers two 1 kg cleaning-liquid filling lines. Each shift export has 200 unscreened net weights recorded to 0.1 g in samples of five packs. The limits for SKU CLN-1KG, revision D, are 995.0 and 1005.0 g. The sample review uses simulated historical control limits and checks the normal fit for the confirmed groups. [Shift A](../examples/fill-week-shift-a.csv), [shift B](../examples/fill-week-shift-b.csv), [limits](../examples/fill-week-limits.csv) and [SPC decisions](../examples/fill-week-spc.csv).
+
+Use `--recheck-output` with `--handoff` to put the group summary in Markdown and the item list in CSV. The report names the CSV under **Readings to recheck**. Omit the option to include the item list in the Markdown report.
+
+```sh
+gaussian-window examples/fill-week-shift-a.csv --readings examples/fill-week-shift-b.csv \
+  --specs examples/fill-week-limits.csv --group-by Filler SKU SpecRev Shift \
+  --spec-key SKU SpecRev --value-column Net_g --date-column MeasuredAt --unit g \
+  --lower-column LSL_g --upper-column USL_g --week 2026-W49 \
+  --spc-status examples/fill-week-spc.csv --handoff \
+  --trace-columns BatchNo PackID SampleID Checkweigher \
+  --output fill-week.md --recheck-output fill-recheck.csv
+```
+
+```text
+30 of 400 readings outside limits (0 below, 30 above).
+Wrote fill-week.md
+Wrote fill-recheck.csv
+```
+
+The report gives the ISO week, unit, measurement header and source file names above the table. The group summary reads as follows.
+
+| Filler | SKU | SpecRev | Shift | Lower limit | Upper limit | Outside / checked (below, above) | Predicted total (PPM) | Ppk | SPC review |
+| --- | --- | --- | --- | --- | --- | --- | --- | --- | --- |
+| FILL-02 | CLN-1KG | D | B | 995.0 | 1005.0 | 30/100 (0, 30) | — | — | Out of control |
+| FILL-01 | CLN-1KG | D | A | 995.0 | 1005.0 | 0/100 (0, 0) | 16.8789 (above) | 1.41 | Confirmed |
+| FILL-02 | CLN-1KG | D | A | 995.0 | 1005.0 | 0/100 (0, 0) | — | — | Pending |
+| FILL-01 | CLN-1KG | D | B | 995.0 | 1005.0 | 0/100 (0, 0) | 13.0304 (above) | 1.40 | Confirmed |
+
+The CSV keeps the original identifiers. Here are its header and first row.
+
+```csv
+Week,Filler,SKU,SpecRev,Shift,BatchNo,PackID,SampleID,Checkweigher,Timestamp,Reading (Net_g),Lower limit,Upper limit,Outside limit,Unit
+2026-W49,FILL-02,CLN-1KG,D,B,CL-492B-04,000371,S49-2B-15,CW-02,12/03/2026 19:06:00,1007.7,995.0,1005.0,Above,g
+```
+
+In Excel, import the CSV from the Data tab and set `PackID` to Text to keep leading zeros. Each row is a pack to reweigh. [Excel import steps](https://support.microsoft.com/en-gb/excel/keeping-leading-zeros-and-large-numbers)
 
 ## Numerical methods and validation
 

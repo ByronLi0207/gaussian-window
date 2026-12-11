@@ -3,13 +3,14 @@
 import csv
 import re
 from collections.abc import Iterator, Sequence
-from contextlib import contextmanager
+from contextlib import ExitStack, contextmanager
 from dataclasses import dataclass
 from datetime import date
 from decimal import Decimal
 from pathlib import Path
+from shutil import copy2
 from statistics import mean, stdev
-from tempfile import NamedTemporaryFile
+from tempfile import NamedTemporaryFile, TemporaryDirectory
 from typing import IO
 
 from ._inspection import _tail_ppm
@@ -37,6 +38,9 @@ _SHORT_HEADINGS = {
 }
 _MARKDOWN_FIELDS = (*_SHORT_HEADINGS, "Predicted total (PPM)", "Ppk")
 REPORT_HEADERS = frozenset(name.casefold() for name in (*CSV_FIELDS, *_MARKDOWN_FIELDS))
+_HANDOFF_OBSERVED = "Outside / checked (below, above)"
+_HANDOFF_STATUS = "SPC review"
+HANDOFF_HEADERS = frozenset(name.casefold() for name in (_HANDOFF_OBSERVED, _HANDOFF_STATUS))
 TRACE_KEYS = ("Shift", "WorkOrder", "SerialNo")
 RECHECK_FIELDS = ("Timestamp", "Reading", "Lower limit", "Upper limit", "Outside limit")
 RECHECK_HEADERS = frozenset(name.casefold() for name in ("Week", *RECHECK_FIELDS, "Unit"))
@@ -107,15 +111,16 @@ class ReportRow:
             _digits(model.ppk) if model else None,
         ]
 
-    def markdown_cells(self, *, show_unit: bool) -> tuple[object, ...]:
-        model = self.prediction
+    def markdown_cells(self, *, show_unit: bool, handoff: bool) -> tuple[object, ...]:
+        model = self.prediction if not handoff or self.stability == "Confirmed" else None
+        missing = "—" if handoff else ""
         return (
             *((self.unit,) if show_unit else ()),
             self.lower,
             self.upper,
             f"{self.below + self.above}/{self.count} ({self.below}, {self.above})",
-            f"{model.total_ppm:.6g} ({model.dominant_side or 'equal tails'})" if model else "",
-            f"{model.ppk:.3g}" if model else "",
+            f"{model.total_ppm:.6g} ({model.dominant_side or 'equal tails'})" if model else missing,
+            f"{model.ppk:.3g}" if model else missing,
         )
 
 
@@ -196,13 +201,23 @@ def _markdown_report(
     units = {row.unit for row in rows}
     show_unit = len(units) > 1
     key_names = {key.casefold() for key in keys}
-    headings = []
-    for name in _MARKDOWN_FIELDS:
-        short = _SHORT_HEADINGS.get(name, name)
-        headings.append(name if short.casefold() in key_names else short)
     show_stability = rows[0].stability is not None
-    if show_stability:
-        headings.append(STABILITY)
+    if handoff:
+        headings = [
+            "Lower limit",
+            "Upper limit",
+            _HANDOFF_OBSERVED,
+            "Predicted total (PPM)",
+            "Ppk",
+            _HANDOFF_STATUS,
+        ]
+    else:
+        headings = []
+        for name in _MARKDOWN_FIELDS:
+            short = _SHORT_HEADINGS.get(name, name)
+            headings.append(name if short.casefold() in key_names else short)
+        if show_stability:
+            headings.append(STABILITY)
     header = (*keys, *(("Unit",) if show_unit else ()), *headings)
     if not show_unit:
         unit = rows[0].unit.translate(_MARKDOWN_ESCAPES)
@@ -226,21 +241,28 @@ def _markdown_report(
             for warning in spc_warnings:
                 destination.write(f"- {name}: {warning.translate(_MARKDOWN_ESCAPES)}\n")
             destination.write("\n")
-    if show_stability:
+    if handoff:
+        destination.write(
+            "Mark a group Confirmed after checking that the process is stable and the normal "
+            "distribution fits the readings. Missing decisions are Pending. "
+            "A dash means the group lacks confirmation or enough variation for a prediction.\n"
+            "Groups with a higher share of readings outside the limits appear first.\n\n"
+            "## Group summary\n\n"
+        )
+    elif show_stability:
         destination.write(
             "Stability comes from an external control-chart review. Missing decisions are Pending. "
             "Use PPM and Ppk for capability only after stability and normal fit are confirmed.\n"
         )
-    destination.write("Observed shows out-of-spec count / sample count (below, above).\n\n")
-    if handoff:
-        destination.write("## Group summary\n\n")
+    if not handoff:
+        destination.write("Observed shows out-of-spec count / sample count (below, above).\n\n")
     _write_table(
         destination,
         header,
         (
             (
                 *row.key[first_column:],
-                *row.markdown_cells(show_unit=show_unit),
+                *row.markdown_cells(show_unit=show_unit, handoff=handoff),
                 *((row.stability,) if show_stability else ()),
             )
             for row in rows
@@ -270,22 +292,49 @@ def _csv_report(destination: IO[str], keys: tuple[str, ...], rows: list[ReportRo
 
 
 @contextmanager
-def _report_destination(output: Path) -> Iterator[IO[str]]:
-    temporary_path = None
-    try:
-        with NamedTemporaryFile(
-            mode="w",
-            encoding="utf-8" if output.suffix.casefold() == ".md" else "utf-8-sig",
-            newline="",
-            dir=output.parent,
-            delete=False,
-        ) as destination:
-            temporary_path = Path(destination.name)
-            yield destination.file
-        temporary_path.replace(output)
-    finally:
-        if temporary_path is not None:
-            temporary_path.unlink(missing_ok=True)
+def _report_destinations(
+    output: Path, recheck_output: Path | None = None
+) -> Iterator[list[IO[str]]]:
+    outputs = (output,) if recheck_output is None else (output, recheck_output)
+    temporary_paths = []
+    destinations: list[IO[str]] = []
+    with ExitStack() as cleanup:
+        with ExitStack() as files:
+            for path in outputs:
+                destination = files.enter_context(
+                    NamedTemporaryFile(
+                        mode="w",
+                        encoding="utf-8" if path.suffix.casefold() == ".md" else "utf-8-sig",
+                        newline="",
+                        dir=path.parent,
+                        delete=False,
+                    )
+                )
+                temporary = Path(destination.name)
+                cleanup.callback(temporary.unlink, missing_ok=True)
+                temporary_paths.append(temporary)
+                destinations.append(destination.file)
+            yield destinations
+        report = temporary_paths[0]
+        if recheck_output is None:
+            report.replace(output)
+            return
+
+        # Both files are complete. Restore the previous list if publishing the report fails.
+        backup = None
+        if recheck_output.is_symlink() or recheck_output.exists():
+            directory = cleanup.enter_context(TemporaryDirectory(dir=recheck_output.parent))
+            backup = Path(directory) / recheck_output.name
+            copy2(recheck_output, backup, follow_symlinks=False)
+        temporary_paths[1].replace(recheck_output)
+        try:
+            report.replace(output)
+        except OSError:
+            if backup is None:
+                recheck_output.unlink(missing_ok=True)
+            else:
+                backup.replace(recheck_output)
+            raise
 
 
 def _recheck_conclusion(rows: list[tuple[object, ...]], count: int, week: str | None) -> str:
@@ -293,6 +342,14 @@ def _recheck_conclusion(rows: list[tuple[object, ...]], count: int, week: str | 
     above = len(rows) - below
     scope = f" in {week}" if week is not None else ""
     return f"{len(rows)} of {count} readings outside limits ({below} below, {above} above){scope}."
+
+
+def _write_recheck_csv(
+    destination: IO[str], header: tuple[str, ...], rows: list[tuple[object, ...]], unit: str
+) -> None:
+    writer = csv.writer(destination)
+    writer.writerow((*header, "Unit"))
+    writer.writerows((*row, unit) for row in rows)
 
 
 def write_recheck(
@@ -306,7 +363,7 @@ def write_recheck(
     source_files: tuple[tuple[str, ...], str],
 ) -> str:
     conclusion = _recheck_conclusion(rows, count, week)
-    with _report_destination(output) as destination:
+    with _report_destinations(output) as (destination,):
         if output.suffix.casefold() == ".md":
             first_column = 1 if week is not None else 0
             destination.write(
@@ -315,9 +372,7 @@ def write_recheck(
             destination.write(_source_note(source_files) + "\n")
             _write_table(destination, header[first_column:], (row[first_column:] for row in rows))
         else:
-            writer = csv.writer(destination)
-            writer.writerow((*header, "Unit"))
-            writer.writerows((*row, unit) for row in rows)
+            _write_recheck_csv(destination, header, rows, unit)
     return conclusion
 
 
@@ -331,10 +386,16 @@ def write_report(
     spc_warnings: Sequence[str] = (),
     reading: str | None = None,
     recheck: tuple[tuple[str, ...], list[tuple[object, ...]], int] | None = None,
+    recheck_output: Path | None = None,
 ) -> str:
-    rows.sort(key=lambda row: row.prediction.total_ppm if row.prediction else -1, reverse=True)
-    recheck_conclusion = ""
-    with _report_destination(output) as destination:
+    if recheck is None:
+        rows.sort(key=lambda row: row.prediction.total_ppm if row.prediction else -1, reverse=True)
+        conclusion = _report_conclusion(rows[0])
+    else:
+        rows.sort(key=lambda row: (row.below + row.above) / row.count, reverse=True)
+        _, readings, count = recheck
+        conclusion = _recheck_conclusion(readings, count, None)
+    with _report_destinations(output, recheck_output) as (destination, *companions):
         if output.suffix.casefold() == ".md":
             _markdown_report(
                 destination,
@@ -347,15 +408,17 @@ def write_report(
                 handoff=recheck is not None,
             )
             if recheck is not None:
-                header, readings, count = recheck
-                recheck_conclusion = _recheck_conclusion(readings, count, None)
-                destination.write(f"\n## Readings to recheck\n\n{recheck_conclusion}\n\n")
-                _write_table(destination, header[1:], (row[1:] for row in readings))
+                header, readings, _ = recheck
+                destination.write(f"\n## Readings to recheck\n\n{conclusion}\n\n")
+                if recheck_output is None:
+                    _write_table(destination, header[1:], (row[1:] for row in readings))
+                else:
+                    name = recheck_output.name.translate(_MARKDOWN_ESCAPES)
+                    destination.write(f"Recheck list: {name}.\n")
+                    _write_recheck_csv(companions[0], header, readings, rows[0].unit)
         else:
             _csv_report(destination, keys, rows)
-
-    conclusion = _report_conclusion(rows[0])
-    return f"{conclusion}\n{recheck_conclusion}" if recheck_conclusion else conclusion
+    return conclusion
 
 
 def _report_conclusion(first: ReportRow) -> str:

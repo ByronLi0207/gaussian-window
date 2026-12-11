@@ -3,15 +3,20 @@ import html
 import math
 import subprocess
 import sys
+from decimal import Decimal
 from pathlib import Path
+from statistics import NormalDist
 
 import pytest
 
+from gaussian_window._measurement_report import summarize_group, write_report
 
-def run_cli(*options):
+
+def run_cli(*options, combine_output=False):
     return subprocess.run(
         [sys.executable, "-m", "gaussian_window", *map(str, options)],
-        capture_output=True,
+        stdout=subprocess.PIPE,
+        stderr=subprocess.STDOUT if combine_output else subprocess.PIPE,
         check=False,
         text=True,
         encoding="utf-8",
@@ -37,7 +42,7 @@ def exports(tmp_path):
         '"1,249",000006,WO-B,G-02,S-B,0007,2026-12-07T16:00:00,B,C,007\n'
         '"1,251",000007,WO-B,G-02,S-B,0007,2026-12-08T16:00:00,B,C,007\n'
         '"1,253",000008,WO-B,G-02,S-B,0007,2026-12-09T16:00:00,B,C,007\n'
-        '"1,252",000009,WO-P,G-02,S-P,0007,2026-12-10T16:00:00,B,C,PENDING\n'
+        '"1,250",000009,WO-P,G-02,S-P,0007,2026-12-10T16:00:00,B,C,PENDING\n'
         '"1,252",000010,WO-P,G-02,S-P,0007,2026-12-11T16:00:00,B,C,PENDING\n',
         encoding="utf-8-sig",
     )
@@ -57,7 +62,7 @@ def exports(tmp_path):
     return first, second, specs, spc
 
 
-def run_weekly(exports, output, *options, date=True, week=True):
+def run_weekly(exports, output, *options, date=True, week=True, combine_output=False):
     first, second, specs, _ = exports
     return run_cli(
         first,
@@ -86,6 +91,7 @@ def run_weekly(exports, output, *options, date=True, week=True):
         *(("--date-column", "Stamp") if date else ()),
         *(("--week", "2026-W50") if week else ()),
         *options,
+        combine_output=combine_output,
     )
 
 
@@ -127,6 +133,8 @@ def test_weekly_csv_keeps_spc_observed_counts_and_fitted_values(tmp_path, export
     above = 500_000 * math.erfc(2.5 / (sample_sd * math.sqrt(2)))
     assert float(confirmed["Predicted total (PPM)"]) == pytest.approx(below + above)
     assert float(confirmed["Ppk"]) == pytest.approx(0.5 / (3 * sample_sd))
+    assert float(rows["007"]["Predicted total (PPM)"]) > 0
+    assert float(rows["PENDING"]["Predicted total (PPM)"]) > 0
     assert rows["MISSING"]["Predicted total (PPM)"] == ""
     assert rows["MISSING"]["Observed total"] == "1"
 
@@ -158,16 +166,35 @@ def test_handoff_writes_both_tables_with_joint_provenance(tmp_path, exports):
     assert result.returncode == 0, result.stderr
     assert not result.stderr
     lines = result.stdout.splitlines()
-    assert "PPM" in lines[0] or "outside limits" in lines[0]
+    assert lines[0] == "3 of 10 readings outside limits (1 below, 2 above)."
     assert lines[-1].startswith("Wrote ") and Path(lines[-1].removeprefix("Wrote ")) == output
     document = html.unescape(output.read_text(encoding="utf-8"))
     preamble, _, _ = document.partition("| Cell |")
     assert all(path.name in preamble for path in exports)
     assert "mm" in preamble
+    assert "Confirmed after checking that the process is stable" in preamble
+    assert "normal distribution fits the readings" in preamble
     assert document.count("2026-W50") == 1
     assert "3 of 10 readings outside limits (1 below, 2 above)" in document
-    assert "| Ppk | Stability |" in document
-    assert "| 007 | 0007 | C | B | 1249 | 1252 | 1/3 (0, 1) |" in document
+    group_summary = document.split("## Group summary\n\n")[1].split("\n## Readings to recheck")[0]
+    headings, _, *summary_lines = group_summary.strip().splitlines()
+    assert headings == (
+        "| Cell | Item | DrawingRev | ShiftCode | Lower limit | Upper limit | "
+        "Outside / checked (below, above) | Predicted total (PPM) | Ppk | SPC review |"
+    )
+    cells = [line.strip("|").strip().split(" | ") for line in summary_lines]
+    assert [row[0] for row in cells] == ["MISSING", "007", "LATHE-é", "PENDING"]
+    groups = {row[0]: row[4:] for row in cells}
+    assert groups["007"] == ["1249", "1252", "1/3 (0, 1)", "—", "—", "Out of control"]
+    assert groups["PENDING"] == ["1249", "1252", "0/2 (0, 0)", "—", "—", "Pending"]
+    assert groups["MISSING"] == ["1249", "1252", "1/1 (0, 1)", "—", "—", "Pending"]
+    lower, upper, observed, ppm, ppk, status = groups["LATHE-é"]
+    assert (lower, upper, observed, status) == ("1249", "1252", "1/4 (1, 0)", "Confirmed")
+    fitted = NormalDist.from_samples([1248, 1249, 1250, 1251])
+    expected_ppm = (fitted.cdf(1249) + 1 - fitted.cdf(1252)) * 1_000_000
+    expected_ppk = min(fitted.mean - 1249, 1252 - fitted.mean) / (3 * fitted.stdev)
+    assert float(ppm.split()[0]) == pytest.approx(expected_ppm, abs=0.5)
+    assert float(ppk) == pytest.approx(expected_ppk, abs=0.0005)
     assert "| JobNo | PieceID | SampleID | GageID | Timestamp | Reading (OD_mm) |" in document
     assert "| LATHE-é | 0007 | C | A | WO-A | 000001 | S-A | G-01 |" in document
     assert "| 007 | 0007 | C | B | WO-B | 000008 | S-B | G-02 |" in document
@@ -193,10 +220,79 @@ def test_handoff_without_spc_marks_stability_pending_and_omits_old_readings(tmp_
 
     assert result.returncode == 0, result.stderr
     document = output.read_text(encoding="utf-8")
-    assert "| Ppk | Stability |" in document
-    assert document.count("| Pending |") == 3
+    assert "| Ppk | SPC review |" in document
+    assert document.count("| — | — | Pending |") == 3
     assert "2 of 6 readings outside limits (1 below, 1 above)" in document
     assert "000001" not in document
+
+
+def test_handoff_prints_observations_before_warnings(tmp_path, exports):
+    first, second, _, spc = exports
+    second.write_bytes(first.read_bytes())
+    output = tmp_path / "handoff.md"
+    result = run_weekly(
+        exports,
+        output,
+        "--handoff",
+        "--spc-status",
+        spc,
+        "--trace-columns",
+        "PieceID",
+        combine_output=True,
+    )
+
+    assert result.returncode == 0, result.stdout
+    conclusion, destination, *warnings = result.stdout.splitlines()
+    assert conclusion == "4 of 10 readings outside limits (2 below, 2 above)."
+    assert destination == f"Wrote {output}"
+    assert any("identical contents" in warning for warning in warnings)
+    assert any("matches no readings group" in warning for warning in warnings)
+
+
+def test_handoff_can_send_one_recheck_csv_to_excel(tmp_path, exports, monkeypatch):
+    monkeypatch.setenv("LC_ALL", "C")
+    monkeypatch.setenv("PYTHONCOERCECLOCALE", "0")
+    monkeypatch.setenv("PYTHONUTF8", "0")
+    monkeypatch.setenv("PYTHONIOENCODING", "ascii")
+    output = tmp_path / "handoff.md"
+    companion = tmp_path / "rechecks.csv"
+    traces = ("--trace-columns", "JobNo", "PieceID", "SampleID", "GageID")
+    result = run_weekly(
+        exports,
+        output,
+        "--spc-status",
+        exports[-1],
+        "--handoff",
+        "--recheck-output",
+        companion,
+        *traces,
+    )
+
+    assert result.returncode == 0, result.stderr
+    conclusion, *destinations = result.stdout.splitlines()
+    assert conclusion == "3 of 10 readings outside limits (1 below, 2 above)."
+    assert all(line.startswith("Wrote ") for line in destinations)
+    assert [Path(line.removeprefix("Wrote ")) for line in destinations] == [output, companion]
+    document = html.unescape(output.read_text(encoding="utf-8"))
+    assert companion.name in document and conclusion in document
+    assert "## Group summary" in document
+    assert "| PieceID |" not in document and "000001" not in document
+
+    assert companion.read_bytes().startswith(b"\xef\xbb\xbf")
+    headings = (
+        "Week,Cell,Item,DrawingRev,ShiftCode,JobNo,PieceID,SampleID,GageID,Timestamp,"
+        "Reading (OD_mm),Lower limit,Upper limit,Outside limit,Unit"
+    )
+    assert companion.read_text(encoding="utf-8-sig").splitlines() == [
+        headings,
+        "2026-W50,LATHE-é,0007,C,A,WO-A,000001,S-A,G-01,2026-12-07T06:00:00,1248,1249,1252,Below,mm",
+        "2026-W50,MISSING,0007,C,A,WO-M,000005,S-M,G-01,2026-12-11,1253,1249,1252,Above,mm",
+        "2026-W50,007,0007,C,B,WO-B,000008,S-B,G-02,2026-12-09T16:00:00,1253,1249,1252,Above,mm",
+    ]
+    standalone = tmp_path / "standalone.csv"
+    standalone_result = run_weekly(exports, standalone, "--recheck", *traces)
+    assert standalone_result.returncode == 0, standalone_result.stderr
+    assert companion.read_bytes() == standalone.read_bytes()
 
 
 def test_weekly_csv_omits_empty_estimates_but_keeps_stability(tmp_path, exports):
@@ -300,14 +396,25 @@ def test_invalid_spc_reports_location_and_preserves_output(tmp_path, exports, ro
     assert output.read_bytes() == b"previous report\n"
 
 
-def test_invalid_second_export_leaves_existing_handoff_in_place(tmp_path, exports):
+@pytest.mark.parametrize("write_companion", [False, True])
+def test_invalid_second_export_leaves_existing_handoff_in_place(tmp_path, exports, write_companion):
     second = exports[1]
     with second.open("a", encoding="utf-8") as stream:
         stream.write('"12,45",000011,WO-B,G-02,S-B,0007,2026-12-12,B,C,007\n')
     output = tmp_path / "handoff.md"
     output.write_bytes(b"previous report\n")
+    companion = tmp_path / "rechecks.csv"
+    if write_companion:
+        companion.write_bytes(b"previous rechecks\n")
     result = run_weekly(
-        exports, output, "--handoff", "--trace-columns", "ShiftCode", "JobNo", "PieceID"
+        exports,
+        output,
+        "--handoff",
+        "--trace-columns",
+        "ShiftCode",
+        "JobNo",
+        "PieceID",
+        *(("--recheck-output", companion) if write_companion else ()),
     )
 
     assert result.returncode == 2
@@ -315,6 +422,112 @@ def test_invalid_second_export_leaves_existing_handoff_in_place(tmp_path, export
     assert f"{second}: line 7, column 'OD_MM'" in result.stderr
     assert "thousands" in result.stderr.casefold()
     assert output.read_bytes() == b"previous report\n"
+    if write_companion:
+        assert companion.read_bytes() == b"previous rechecks\n"
+
+
+def test_companion_requires_handoff(tmp_path, exports):
+    companion = tmp_path / "rechecks.csv"
+    result = run_cli(exports[0], "--recheck-output", companion)
+
+    assert result.returncode == 2
+    assert "--recheck-output" in result.stderr and "--handoff" in result.stderr
+    assert not result.stdout and not companion.exists()
+
+
+@pytest.mark.parametrize("name", ["rechecks.md", "missing/rechecks.csv", "folder.csv"])
+def test_invalid_companion_destination_preserves_weekly_report(tmp_path, exports, name):
+    output = tmp_path / "handoff.md"
+    output.write_bytes(b"previous report\n")
+    (tmp_path / "folder.csv").mkdir()
+    companion = tmp_path / name
+    result = run_weekly(
+        exports, output, "--handoff", "--recheck-output", companion, "--trace-columns", "PieceID"
+    )
+
+    assert result.returncode == 2
+    assert not result.stdout
+    assert companion.name in result.stderr or "--recheck-output" in result.stderr
+    assert not companion.is_file()
+    assert output.read_bytes() == b"previous report\n"
+
+
+@pytest.mark.parametrize("input_index", [0, 1, 2, 3])
+def test_companion_rejects_input_paths(tmp_path, exports, input_index):
+    output = tmp_path / "handoff.md"
+    companion = exports[input_index]
+    original = companion.read_bytes()
+    result = run_weekly(
+        exports,
+        output,
+        "--handoff",
+        "--recheck-output",
+        companion,
+        "--spc-status",
+        exports[-1],
+        "--trace-columns",
+        "PieceID",
+    )
+
+    assert result.returncode == 2
+    assert not result.stdout
+    assert str(companion) in result.stderr and "input" in result.stderr
+    assert companion.read_bytes() == original
+    assert not output.exists()
+
+
+def test_handoff_rejects_aliased_companion(tmp_path, exports):
+    output = tmp_path / "handoff.md"
+    output.write_bytes(b"previous report\n")
+    companion = tmp_path / "rechecks.csv"
+    companion.hardlink_to(output)
+    result = run_weekly(
+        exports, output, "--handoff", "--recheck-output", companion, "--trace-columns", "PieceID"
+    )
+
+    assert result.returncode == 2
+    assert not result.stdout
+    assert "different" in result.stderr
+    assert output.read_bytes() == companion.read_bytes() == b"previous report\n"
+
+
+@pytest.mark.parametrize("previous_companion", [None, b"previous rechecks\n"])
+def test_handoff_restores_outputs_if_markdown_replace_fails(
+    tmp_path, monkeypatch, previous_companion
+):
+    output = tmp_path / "handoff.md"
+    output.write_bytes(b"previous report\n")
+    companion = tmp_path / "rechecks.csv"
+    if previous_companion is not None:
+        companion.write_bytes(previous_companion)
+    replace = Path.replace
+
+    def fail_markdown_replace(path, target):
+        if target == output:
+            raise OSError("simulated Markdown replace failure")
+        return replace(path, target)
+
+    monkeypatch.setattr(Path, "replace", fail_markdown_replace)
+    key = ("2026-W50", "FILL-01")
+    headings = ("Week", "Filler")
+    row = summarize_group(
+        key, "g", (Decimal(995), Decimal(1005)), [Decimal(1006)], stability="Pending"
+    )
+    with pytest.raises(OSError, match="simulated Markdown replace failure"):
+        write_report(
+            output,
+            headings,
+            [row],
+            recheck=((*headings, "Outside limit"), [(*key, "Above")], 1),
+            recheck_output=companion,
+        )
+
+    assert output.read_bytes() == b"previous report\n"
+    if previous_companion is None:
+        assert set(tmp_path.iterdir()) == {output}
+    else:
+        assert companion.read_bytes() == previous_companion
+        assert set(tmp_path.iterdir()) == {output, companion}
 
 
 def test_weekly_rejects_duplicate_inputs_and_output_at_an_input_path(tmp_path, exports):

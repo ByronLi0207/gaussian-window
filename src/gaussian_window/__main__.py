@@ -9,7 +9,7 @@ import shutil
 import sys
 import tempfile
 from collections import defaultdict
-from collections.abc import Iterable, Iterator
+from collections.abc import Callable, Iterable, Iterator
 from contextlib import contextmanager
 from datetime import datetime
 from decimal import Decimal
@@ -21,6 +21,7 @@ from typing import TextIO
 from ._inspection import _StandardizedEndpointError, inspection_moments, inspection_quality
 from ._measurement_report import (
     CSV_FIELDS,
+    HANDOFF_HEADERS,
     PPM_FIELDS,
     PREDICTION_FIELDS,
     RECHECK_FIELDS,
@@ -458,7 +459,12 @@ def _recheck_columns(
 
 
 def _write_raw_report(
-    args: argparse.Namespace, readings: list[Path], lower: str, upper: str, output: Path
+    args: argparse.Namespace,
+    readings: list[Path],
+    lower: str,
+    upper: str,
+    output: Path,
+    warn: Callable[[str], None],
 ) -> str:
     specs = _read_specs(args.specs, args.spec_key, lower, upper)
     groups: dict[tuple[str, ...], tuple[tuple[Decimal, Decimal], list[Decimal]]] = {}
@@ -490,6 +496,8 @@ def _write_raw_report(
             reserved = REPORT_HEADERS if date_column is None else REPORT_HEADERS | {"week"}
             if with_stability:
                 reserved = reserved | {STABILITY.casefold()}
+            if args.handoff:
+                reserved = reserved | HANDOFF_HEADERS
             trace_columns: list[int] = []
             if with_recheck:
                 recheck_fields, trace_columns = _recheck_columns(
@@ -584,9 +592,10 @@ def _write_raw_report(
         spc_warnings=spc_warnings,
         reading=reading if with_stability else None,
         recheck=(recheck_header, rechecks, count) if args.handoff else None,
+        recheck_output=args.recheck_output,
     )
     for warning in spc_warnings:
-        print(f"gaussian-window: warning: {args.spc_status}: {warning}", file=sys.stderr)
+        warn(f"{args.spc_status}: {warning}")
     return conclusion
 
 
@@ -662,7 +671,7 @@ def _scored_report(path: Path) -> tuple[tuple[str, ...], list[ReportRow]]:
     return keys, result
 
 
-def _warn_identical_readings(readings: list[Path]) -> None:
+def _warn_identical_readings(readings: list[Path], warn: Callable[[str], None]) -> None:
     by_digest: dict[bytes, Path] = {}
     for path in readings:
         if not path.is_file():
@@ -671,15 +680,29 @@ def _warn_identical_readings(readings: list[Path]) -> None:
             digest = file_digest(source, "sha256").digest()
         first = by_digest.setdefault(digest, path)
         if first != path:
-            print(
-                f"gaussian-window: warning: {path} has identical contents to {first}. "
-                "Both files count toward the results. Remove one from the command to count it once.",
-                file=sys.stderr,
+            warn(
+                f"{path} has identical contents to {first}. "
+                "Both files count toward the results. Remove one from the command to count it once."
             )
 
 
 def _measurement_command(args: argparse.Namespace) -> int:
+    handoff_warnings: list[str] = []
+
+    def warn(message: str) -> None:
+        line = f"gaussian-window: warning: {message}"
+        if args.handoff:
+            handoff_warnings.append(line)
+        else:
+            print(line, file=sys.stderr)
+
     try:
+        recheck_output = args.recheck_output
+        if recheck_output is not None:
+            if not args.handoff:
+                raise ValueError("Use --recheck-output with --handoff.")
+            if recheck_output.suffix.casefold() != ".csv":
+                raise ValueError(f"{recheck_output}: use a .csv file name with --recheck-output.")
         if args.trace_columns is not None and not (args.recheck or args.handoff):
             raise ValueError("Use --trace-columns with --recheck. It also works with --handoff.")
         if args.handoff and args.recheck:
@@ -724,13 +747,31 @@ def _measurement_command(args: argparse.Namespace) -> int:
         if output is None or suffix not in {".csv", ".md"}:
             raise ValueError("Use --output with a .csv or .md file name.")
         if args.handoff and suffix != ".md":
-            raise ValueError("Use --output with a .md file name for the two --handoff tables.")
+            raise ValueError("Use --output with a .md file name for --handoff.")
         readings = [args.csv_file, *(args.readings or [])]
         if len({path.resolve() for path in readings}) != len(readings):
             raise ValueError("List each readings CSV once to avoid counting readings twice.")
         inputs = [*readings, *(path for path in (args.specs, args.spc_status) if path is not None)]
         if any(output.resolve() == path.resolve() for path in inputs):
             raise ValueError(f"{output}: choose an output file different from the input files.")
+        if recheck_output is not None:
+            for destination in (output, recheck_output):
+                if not destination.parent.is_dir():
+                    raise ValueError(f"{destination}: choose an output in an existing folder.")
+                if destination.exists():
+                    if not destination.is_file():
+                        raise ValueError(f"{destination}: choose a regular file for output.")
+                    others = [*inputs, recheck_output] if destination == output else inputs
+                    if any(path.exists() and destination.samefile(path) for path in others):
+                        raise ValueError(
+                            f"{destination}: choose an output file different from the input "
+                            "files and the other output."
+                        )
+            if recheck_output.resolve() in {path.resolve() for path in (*inputs, output)}:
+                raise ValueError(
+                    f"{recheck_output}: choose a recheck CSV different from the input files "
+                    "and the Markdown output."
+                )
         if args.specs is None:
             if suffix != ".md" or args.lower_column or args.upper_column:
                 raise ValueError(
@@ -756,17 +797,21 @@ def _measurement_command(args: argparse.Namespace) -> int:
                 if len({option.strip().casefold() for option in options}) > 1:
                     raise ValueError(f"Choose one header for --{name}-column.")
             if len(readings) > 1:
-                _warn_identical_readings(readings)
-            conclusion = _write_raw_report(args, readings, lower[0], upper[0], output)
+                _warn_identical_readings(readings, warn)
+            conclusion = _write_raw_report(args, readings, lower[0], upper[0], output, warn)
     except (OSError, ValueError) as exc:
         print(f"gaussian-window: {exc}", file=sys.stderr)
         return 2
     summary = f"{conclusion}\nWrote {output}"
+    if recheck_output is not None:
+        summary += f"\nWrote {recheck_output}"
     try:
-        print(summary)
+        print(summary, flush=True)
     except UnicodeEncodeError:
         encoding = sys.stdout.encoding or "ascii"
-        print(summary.encode(encoding, errors="backslashreplace").decode(encoding))
+        print(summary.encode(encoding, errors="backslashreplace").decode(encoding), flush=True)
+    for warning in handoff_warnings:
+        print(warning, file=sys.stderr)
     return 0
 
 
@@ -822,7 +867,10 @@ def main() -> int:
         "--spc-status",
         type=Path,
         metavar="CSV",
-        help="external SPC decisions for --week, keyed by --group-by headers plus Status",
+        help=(
+            "review decisions for --week, keyed by --group-by headers plus Status. "
+            "Confirmed means the process is stable and a normal distribution fits the readings."
+        ),
     )
     parser.add_argument(
         "--group-by", nargs="+", metavar="HEADER", help="measurement headers that identify a group"
@@ -844,6 +892,12 @@ def main() -> int:
         "--handoff",
         action="store_true",
         help="write the group summary and rechecks for --week together in one .md file",
+    )
+    parser.add_argument(
+        "--recheck-output",
+        type=Path,
+        metavar="CSV",
+        help="with --handoff, put the recheck list in a separate CSV for Excel",
     )
     parser.add_argument(
         "--trace-columns",
@@ -875,6 +929,7 @@ def main() -> int:
                 "output",
                 "readings",
                 "spc_status",
+                "recheck_output",
             )
         )
     ):

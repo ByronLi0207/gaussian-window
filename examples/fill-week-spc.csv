@@ -1,0 +1,5 @@
+Filler,SKU,SpecRev,Shift,Status
+FILL-01,CLN-1KG,D,A,Confirmed
+FILL-01,CLN-1KG,D,B,Confirmed
+FILL-02,CLN-1KG,D,A,Pending
+FILL-02,CLN-1KG,D,B,Out of control
