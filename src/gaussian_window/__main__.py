@@ -45,6 +45,9 @@ _BOUNDS = ("lower", "upper")
 _COORDINATES = ("lower", "upper", "loc")
 _GAP_REL_TOL = 1e-8
 _GROUPED = re.compile(r"[+-]?[1-9][0-9]{0,2}(?:,[0-9]{3})+(?:\.[0-9]*)?(?:[eE][+-]?[0-9]+)?")
+_SPACE_GROUPED = re.compile(
+    r"[+-]?[0-9]{1,3}(?:[ \u00a0\u2009\u202f][0-9]{3})+(?:[.,][0-9]*)?(?:[eE][+-]?[0-9]+)?"
+)
 _INFINITIES = {"inf", "+inf", "-inf", "infinity", "+infinity", "-infinity"}
 _LIMIT_HEADERS = (
     ("lower", "lsl", "lower limit", "lower_limit", "lowerlimit"),
@@ -141,6 +144,11 @@ def _number(cell: str, line: int, column: str, *, allow_infinity: bool) -> float
     location = f"line {line}, column {column!r}"
     if not cell:
         raise _UnreadableNumber(f"{location}: missing value. Enter a number.")
+    if _SPACE_GROUPED.fullmatch(cell):
+        raise ValueError(
+            f"{location}: Remove spaces used as thousands separators and use a decimal point, "
+            "as in 1234.56."
+        )
     bad_grouping = "," in cell and not _GROUPED.fullmatch(cell)
     grouping_error = (
         f"{location}: Use a decimal point, as in 0.125. For thousands separators, "
@@ -158,8 +166,11 @@ def _number(cell: str, line: int, column: str, *, allow_infinity: bool) -> float
         raise _UnreadableNumber(message) from exc
     if bad_grouping:
         raise ValueError(grouping_error)
-    if allow_infinity and cell.casefold() in _INFINITIES:
-        return value
+    if math.isinf(value):
+        if cell.casefold() not in _INFINITIES:
+            raise ValueError(f"{location}: number is too large. Use larger measurement units.")
+        if allow_infinity:
+            return value
     if not math.isfinite(value):
         raise _UnreadableNumber(
             f"{location}: expected a finite number. Enter a finite numeric value."
@@ -386,12 +397,28 @@ def _limit_columns(
         choices = direct
     elif all(role[0] in names for role in _TOLERANCE_HEADERS):
         choices = tolerances
+    elif all(direct) and all(tolerances):
+        found_names = ", ".join(name for found in (*direct, *tolerances) for name in found)
+        raise ValueError(
+            f"line {line}, column {found_names!r}: multiple specification layouts match. "
+            "Select the limit headers with --lower-column and --upper-column, "
+            "or keep only the columns for the intended layout."
+        )
     else:
         choices = direct if all(direct) else tolerances
     if not all(choices):
+        roles, candidates = (
+            (_TOLERANCE_HEADERS, tolerances)
+            if any(tolerances) and not any(direct)
+            else (_LIMIT_HEADERS, direct)
+        )
+        missing = ", ".join(
+            role[0] for role, found in zip(roles, candidates, strict=True) if not found
+        )
         raise ValueError(
-            f"line {line}, column 'lower, upper': missing specification columns. "
-            "Supply lower and upper limits, or Nominal, LowTol and HighTol."
+            f"line {line}, column {missing!r}: missing specification columns. "
+            "Add the missing header or headers to complete a set of lower and upper limits "
+            "or Nominal, LowTol and HighTol."
         )
     for found in choices:
         if len(found) > 1:
@@ -425,6 +452,17 @@ def _spec_limits(
                 f"line {line}, column {header[columns[2]]!r}: "
                 "enter a nonzero lower or upper tolerance."
             )
+        for limit, index, side in zip((low, high), columns[1:], ("lower", "upper"), strict=True):
+            rounded = float(limit)
+            location = f"line {line}, column {header[index]!r}"
+            if math.isinf(rounded):
+                raise ValueError(
+                    f"{location}: derived {side} limit is too large. Use larger measurement units."
+                )
+            if not rounded and limit:
+                raise ValueError(
+                    f"{location}: derived {side} limit is too small. Use smaller measurement units."
+                )
     elif low >= high:
         raise ValueError(
             f"line {line}, column {header[columns[1]]!r}: "
@@ -570,6 +608,7 @@ def _write_raw_report(
     rechecks: list[tuple[object, ...]] = []
     count = 0
     skipped = 0
+    first_skipped: tuple[Path, str] | None = None
     summary_keys: tuple[str, ...] = ()
     recheck_header: tuple[str, ...] = ()
     first_header = (1, args.date_column or args.value_column)
@@ -622,18 +661,20 @@ def _write_raw_report(
             spec_label = ", ".join(header[index] for index in spec_columns)
             for row_line, row in rows:
                 timestamp = row[date_column] if date_column is not None else ""
-                week = (
-                    _week(timestamp, row_line, header[date_column])
-                    if date_column is not None
-                    else ""
-                )
-                if args.week is not None and week != args.week:
-                    continue
+                week = ""
+                if args.week is not None and date_column is not None:
+                    week = _week(timestamp, row_line, header[date_column])
+                    if week != args.week:
+                        continue
                 try:
                     value = _decimal_value(row[value_column], row_line, header[value_column])
-                except _UnreadableNumber:
+                except _UnreadableNumber as exc:
+                    if first_skipped is None:
+                        first_skipped = path, str(exc)
                     skipped += 1
                     continue
+                if args.week is None and date_column is not None:
+                    week = _week(timestamp, row_line, header[date_column])
                 key = _group_key(row, row_line, header, key_columns)
                 spec_key = tuple(row[index] for index in spec_columns)
                 if inline:
@@ -669,10 +710,11 @@ def _write_raw_report(
         )
         notes.append(f"Skipped {skipped} {noun}.")
     if count == 0:
+        if first_skipped is not None:
+            first_path, diagnostic = first_skipped
+            raise ValueError(f"{first_path}: {diagnostic} No usable readings. {notes[-1]}")
         line, column = first_header
         names = ", ".join(str(path) for path in readings)
-        if skipped:
-            raise ValueError(f"{names}: no usable readings. {notes[-1]}")
         if args.week is not None:
             raise ValueError(
                 f"{names}: line {line}, column {column!r}: no readings in {args.week}. "

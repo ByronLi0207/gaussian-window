@@ -1,6 +1,7 @@
 import csv
 import html
 import math
+import os
 import statistics
 import subprocess
 import sys
@@ -10,17 +11,17 @@ import pytest
 from scipy.special import ndtr
 
 
-def run_cli(*options):
+def run_cli(*options, encoding="utf-8"):
     return subprocess.run(
         [sys.executable, "-m", "gaussian_window", *map(str, options)],
         capture_output=True,
         check=False,
-        text=True,
-        encoding="utf-8",
+        encoding=encoding,
+        env=os.environ | {"PYTHONIOENCODING": encoding},
     )
 
 
-def run_report(raw, specs, output, *options):
+def run_report(raw, specs, output, *options, encoding="utf-8"):
     return run_cli(
         raw,
         "--specs",
@@ -43,6 +44,7 @@ def run_report(raw, specs, output, *options):
         "--output",
         output,
         *options,
+        encoding=encoding,
     )
 
 
@@ -156,6 +158,167 @@ def test_measurement_skips_invalid_readings_and_reports_count(tmp_path):
     report = output.read_text(encoding="utf-8")
     assert summary in report.splitlines()
     assert "| CMM-02 | 0007 | C | 24.95 | 25.06 | 1/3 (1, 0) |" in report
+
+
+def run_inline(raw, output, *options):
+    return run_cli(
+        raw,
+        "--group-by",
+        "Cell",
+        "--value-column",
+        "Reading",
+        "--unit",
+        "mm",
+        "--output",
+        output,
+        *options,
+    )
+
+
+@pytest.mark.parametrize("source", ["inline", "separate"])
+def test_measurement_requires_a_choice_between_aliased_limit_layouts(tmp_path, source):
+    raw = tmp_path / "grinder.csv"
+    output = tmp_path / "report.csv"
+    fields = "LSL,USL,Nominal,Lower Tolerance,Upper Tolerance"
+    limits = "79.5,80.5,80.00,-0.04,0.07"
+    if source == "inline":
+        raw.write_text(f"Cell,Reading,{fields}\nGrinder 4,79.94,{limits}\n", encoding="utf-8")
+        specs = raw
+        options = ()
+    else:
+        raw.write_text("Cell,Reading\nGrinder 4,79.94\n", encoding="utf-8")
+        specs = tmp_path / "drawing.csv"
+        specs.write_text(f"Cell,{fields}\nGrinder 4,{limits}\n", encoding="utf-8")
+        options = ("--specs", specs, "--spec-key", "Cell")
+
+    result = run_inline(raw, output, *options)
+
+    assert result.returncode == 2
+    assert specs.name in result.stderr
+    assert "line 1, column 'LSL, USL, Nominal, Lower Tolerance, Upper Tolerance'" in result.stderr
+    assert "--lower-column and --upper-column" in result.stderr
+    assert not output.exists()
+
+    result = run_inline(raw, output, *options, "--lower-column", "LSL", "--upper-column", "USL")
+    assert result.returncode == 0, result.stderr
+    _, [row] = read_report(output)
+    assert (row["Lower limit"], row["Upper limit"], row["Observed total"]) == ("79.5", "80.5", "0")
+
+
+def test_measurement_identifies_missing_tolerance_header(tmp_path):
+    raw = tmp_path / "incomplete-drawing.csv"
+    raw.write_text(
+        "Cell,Reading,Target,Lower Tolerance\nGrinder 4,79.94,80.00,-0.04\n", encoding="utf-8"
+    )
+
+    result = run_inline(raw, tmp_path / "report.csv")
+
+    assert result.returncode == 2
+    assert "line 1, column 'hightol': missing specification columns" in result.stderr
+    assert "Add the missing header" in result.stderr
+
+
+def test_measurement_locates_first_unusable_reading_when_all_are_skipped(tmp_path):
+    raw = tmp_path / "empty-cycle.csv"
+    raw.write_text(
+        "Time,Cell,Reading,Nominal,LowTol,HighTol\n\n"
+        "2026-12-07T08:00,Optical 2,,20.00,-0.02,0.04\n"
+        "2026-12-07T08:01,Optical 2,OVERRANGE,20.00,-0.02,0.04\n",
+        encoding="utf-8",
+    )
+
+    result = run_inline(raw, tmp_path / "report.csv", "--date-column", "Time", "--week", "2026-W50")
+
+    assert result.returncode == 2
+    assert (
+        "empty-cycle.csv: line 3, column 'Reading': missing value. Enter a number." in result.stderr
+    )
+    assert "No usable readings. Skipped 2 readings" in result.stderr
+
+
+def test_measurement_without_week_filter_skips_an_aborted_cycle_with_no_date(tmp_path):
+    raw = tmp_path / "aborted-cycle.csv"
+    raw.write_text(
+        "Time,Cell,Reading,Nominal,LowTol,HighTol\n"
+        "2026-12-07T08:00,Optical 2,19.97,20.00,-0.02,0.04\n"
+        ",Optical 2,ERR,,,\n"
+        "2026-12-07T08:02,Optical 2,20.02,20.00,-0.02,0.04\n",
+        encoding="utf-8",
+    )
+    output = tmp_path / "report.csv"
+
+    result = run_inline(raw, output, "--date-column", "Time")
+
+    assert result.returncode == 0, result.stderr
+    assert "Skipped 1 reading with a blank or non-numeric value." in result.stdout
+    _, [row] = read_report(output)
+    assert (row["Week"], row["Sample count"], row["Observed below"]) == ("2026-W50", "2", "1")
+
+
+@pytest.mark.parametrize("reading", ["1\u202f234,56", "1 234.56"])
+def test_measurement_diagnoses_space_grouped_numbers_instead_of_skipping(tmp_path, reading):
+    raw = tmp_path / "localized-thousands.csv"
+    raw.write_text(
+        "Cell,Reading,Nominal,LowTol,HighTol\n"
+        "Bench 5,1234.43,1234.5,-0.05,0.08\n"
+        f'Bench 5,"{reading}",1234.5,-0.05,0.08\n'
+        "Bench 5,1234.52,1234.5,-0.05,0.08\n",
+        encoding="utf-8",
+    )
+    output = tmp_path / "report.csv"
+
+    result = run_inline(raw, output)
+
+    assert result.returncode == 2
+    assert "line 3, column 'Reading': Remove spaces used as thousands separators" in result.stderr
+    assert "use a decimal point" in result.stderr
+    assert not output.exists()
+
+
+@pytest.mark.parametrize(
+    ("reading", "nominal", "low_tol", "high_tol", "column", "diagnostic"),
+    [
+        pytest.param(
+            "1e309", "25", "-1", "1", "Reading", "number is too large", id="overflow-reading"
+        ),
+        pytest.param(
+            "1e308",
+            "1e308",
+            "-1e307",
+            "1e308",
+            "HighTol",
+            "derived upper limit is too large",
+            id="overflow-limit",
+        ),
+        pytest.param(
+            "5e-324",
+            "5e-324",
+            "-4e-324",
+            "5e-324",
+            "LowTol",
+            "derived lower limit is too small",
+            id="underflow-limit",
+        ),
+    ],
+)
+def test_measurement_identifies_out_of_range_values(
+    tmp_path, reading, nominal, low_tol, high_tol, column, diagnostic
+):
+    raw = tmp_path / "range.csv"
+    raw.write_text(
+        f"Cell,Reading,Nominal,LowTol,HighTol\n"
+        f"Bench 5,{reading},{nominal},{low_tol},{high_tol}\n"
+        f"Bench 5,{nominal},{nominal},{low_tol},{high_tol}\n",
+        encoding="utf-8",
+    )
+    output = tmp_path / "report.csv"
+
+    result = run_inline(raw, output)
+
+    assert result.returncode == 2
+    assert f"line 2, column {column!r}: {diagnostic}." in result.stderr
+    assert "measurement units" in result.stderr
+    assert not output.exists()
 
 
 @pytest.mark.parametrize("report_kind", ["csv", "markdown", "reranked"])
@@ -304,11 +467,10 @@ def test_measurement_markdown_keeps_existing_keys_that_match_short_headings(tmp_
 def test_measurement_reads_bom_with_non_ascii_keys_in_c_locale(tmp_path, exports, monkeypatch):
     monkeypatch.setenv("LC_ALL", "C")
     monkeypatch.setenv("PYTHONUTF8", "0")
-    monkeypatch.setenv("PYTHONIOENCODING", "ascii")
     raw, specs = exports
     specs.write_text(specs.read_text(encoding="utf-8"), encoding="utf-8-sig")
     output = tmp_path / "weekly.csv"
-    result = run_report(raw, specs, output, "--date-column", "MeasuredAt")
+    result = run_report(raw, specs, output, "--date-column", "MeasuredAt", encoding="ascii")
 
     assert result.returncode == 0, result.stderr
     headline = result.stdout.splitlines()[0]
@@ -642,9 +804,10 @@ def test_recheck_csv_keeps_trace_keys_and_only_lists_actual_breaches(
     monkeypatch.setenv("LC_ALL", "C")
     monkeypatch.setenv("PYTHONCOERCECLOCALE", "0")
     monkeypatch.setenv("PYTHONUTF8", "0")
-    monkeypatch.setenv("PYTHONIOENCODING", "ascii")
     output = tmp_path / "recheck.csv"
-    result = run_report(*recheck_exports, output, "--date-column", "timestamp", "--recheck")
+    result = run_report(
+        *recheck_exports, output, "--date-column", "timestamp", "--recheck", encoding="ascii"
+    )
 
     assert result.returncode == 0, result.stderr
     assert result.stdout.splitlines()[0] == "3 of 6 readings outside limits (2 below, 1 above)."
@@ -814,7 +977,6 @@ def test_custom_trace_headers_keep_source_keys(tmp_path, custom_trace_exports, m
     monkeypatch.setenv("LC_ALL", "C")
     monkeypatch.setenv("PYTHONCOERCECLOCALE", "0")
     monkeypatch.setenv("PYTHONUTF8", "0")
-    monkeypatch.setenv("PYTHONIOENCODING", "ascii")
     monkeypatch.chdir(tmp_path)
     output = tmp_path / f"recheck.{suffix}"
     result = run_report(
@@ -834,6 +996,7 @@ def test_custom_trace_headers_keep_source_keys(tmp_path, custom_trace_exports, m
         "PartNo",
         "SpecRev",
         "SHIFT CODE",
+        encoding="ascii",
     )
 
     assert result.returncode == 0, result.stderr
@@ -981,3 +1144,37 @@ def test_recheck_rejects_missing_serial_on_an_outside_reading(tmp_path, recheck_
     assert "rolling.csv" in result.stderr and "line 3, column 'SerialNo'" in result.stderr
     assert "enter a key value" in result.stderr
     assert output.read_text(encoding="utf-8") == "earlier report\n"
+
+
+def test_inline_narrow_tolerance_preserves_mean_in_csv(tmp_path):
+    raw = tmp_path / "interferometer-travel.csv"
+    raw.write_text(
+        "Station,Axis,Travel_pm,Nominal,LowTol,HighTol\n"
+        'Interferometer-2,X,"1,234,567,890,121","1,234,567,890,125",-2,4\n'
+        'Interferometer-2,X,"1,234,567,890,127","1,234,567,890,125",-2,4\n'
+        'Interferometer-2,X,"1,234,567,890,133","1,234,567,890,125",-2,4\n',
+        encoding="utf-8",
+    )
+    output = tmp_path / "travel-report.csv"
+
+    result = run_cli(
+        raw,
+        "--group-by",
+        "Station",
+        "Axis",
+        "--value-column",
+        "Travel_pm",
+        "--unit",
+        "pm",
+        "--output",
+        output,
+    )
+
+    assert result.returncode == 0, result.stderr
+    _, [row] = read_report(output)
+    assert row["Lower limit"] == "1234567890123"
+    assert row["Upper limit"] == "1234567890129"
+    assert row["Mean"] == "1234567890127"
+    assert row["Sample SD"] == "6"
+    assert row["Observed below"] == row["Observed above"] == "1"
+    assert float(row["Ppk"]) == pytest.approx(1 / 9)

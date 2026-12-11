@@ -98,6 +98,16 @@ class ReportRow:
     prediction: Prediction | None
     stability: str | None = None
 
+    def _csv_mean(self) -> str:
+        gaps = [abs(self.mean - self.lower), abs(self.upper - self.mean)]
+        if not all(gaps):
+            return str(self.mean)
+        if self.sample_sd:
+            gaps.append(self.sample_sd)
+        # Preserve the scale of the reported PPM when a large offset hides the mean's small gaps.
+        precision = max(12, self.mean.adjusted() - min(gaps).adjusted() + 6)
+        return format(self.mean, f".{precision}g")
+
     def csv_cells(self) -> list[object]:
         model = self.prediction
         return [
@@ -105,7 +115,7 @@ class ReportRow:
             self.lower,
             self.upper,
             self.count,
-            _digits(self.mean),
+            self._csv_mean(),
             _digits(self.sample_sd),
             self.below,
             self.above,

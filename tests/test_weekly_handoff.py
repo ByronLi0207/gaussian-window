@@ -1,6 +1,7 @@
 import csv
 import html
 import math
+import os
 import subprocess
 import sys
 from decimal import Decimal
@@ -12,14 +13,14 @@ import pytest
 from gaussian_window._measurement_report import summarize_group, write_report
 
 
-def run_cli(*options, combine_output=False):
+def run_cli(*options, combine_output=False, encoding="utf-8"):
     return subprocess.run(
         [sys.executable, "-m", "gaussian_window", *map(str, options)],
         stdout=subprocess.PIPE,
         stderr=subprocess.STDOUT if combine_output else subprocess.PIPE,
         check=False,
-        text=True,
-        encoding="utf-8",
+        encoding=encoding,
+        env=os.environ | {"PYTHONIOENCODING": encoding},
     )
 
 
@@ -62,7 +63,9 @@ def exports(tmp_path):
     return first, second, specs, spc
 
 
-def run_weekly(exports, output, *options, date=True, week=True, combine_output=False):
+def run_weekly(
+    exports, output, *options, date=True, week=True, combine_output=False, encoding="utf-8"
+):
     first, second, specs, _ = exports
     return run_cli(
         first,
@@ -92,16 +95,59 @@ def run_weekly(exports, output, *options, date=True, week=True, combine_output=F
         *(("--week", "2026-W50") if week else ()),
         *options,
         combine_output=combine_output,
+        encoding=encoding,
+    )
+
+
+def test_inline_report_capture_uses_utf8_under_legacy_parent(tmp_path, monkeypatch):
+    monkeypatch.setenv("PYTHONIOENCODING", "cp1252")
+    raw = tmp_path / "gage-export.csv"
+    machine = "Gage-\u00b5-\u03a9"
+    raw.write_bytes(
+        (
+            '\ufeff" mAcHiNe "," lower limit "," UsL "," oD_mm ",Stamp\r\n'
+            f'"{machine}","1,249.50","1,251.50","1,249.00",2026-12-07T08:30:00\r\n'
+            "\r\n"
+            f'"{machine}","1,249.50","1,251.50","1,250.00",2026-12-07T08:35:00\r\n'
+            f'"{machine}","1,249.50","1,251.50","1,251.00",2026-12-07T08:40:00\r\n'
+        ).encode()
+    )
+    output = tmp_path / "gage-report.csv"
+    result = run_cli(
+        raw,
+        "--group-by",
+        "Machine",
+        "--value-column",
+        "OD_mm",
+        "--date-column",
+        "Stamp",
+        "--unit",
+        "mm",
+        "--output",
+        output,
+    )
+
+    assert result.returncode == 0, result.stderr
+    assert result.stdout.splitlines()[0] == (
+        f"Highest predicted total: 2026-W50 / {machine}, 375345 PPM (mostly below the lower limit)."
+    )
+    assert "Limit columns in gage-export.csv: lower limit, UsL." in result.stdout.splitlines()
+    with output.open(encoding="utf-8-sig", newline="") as stream:
+        [row] = csv.DictReader(stream)
+    assert (row["Week"], row["mAcHiNe"], row["Sample count"]) == ("2026-W50", machine, "3")
+    assert (row["Lower limit"], row["Upper limit"], row["Observed below"]) == (
+        "1249.50",
+        "1251.50",
+        "1",
     )
 
 
 def test_weekly_csv_keeps_spc_observed_counts_and_fitted_values(tmp_path, exports, monkeypatch):
     monkeypatch.setenv("LC_ALL", "C")
     monkeypatch.setenv("PYTHONUTF8", "0")
-    monkeypatch.setenv("PYTHONIOENCODING", "ascii")
     monkeypatch.chdir(tmp_path)
     scored = tmp_path / "weekly.csv"
-    result = run_weekly(exports, scored.name, "--spc-status", exports[-1])
+    result = run_weekly(exports, scored.name, "--spc-status", exports[-1], encoding="ascii")
 
     assert result.returncode == 0, result.stderr
     conclusion, _, destination = result.stdout.splitlines()
@@ -270,7 +316,6 @@ def test_handoff_can_send_one_recheck_csv_to_excel(tmp_path, exports, monkeypatc
     monkeypatch.setenv("LC_ALL", "C")
     monkeypatch.setenv("PYTHONCOERCECLOCALE", "0")
     monkeypatch.setenv("PYTHONUTF8", "0")
-    monkeypatch.setenv("PYTHONIOENCODING", "ascii")
     output = tmp_path / "handoff.md"
     companion = tmp_path / "rechecks.csv"
     traces = ("--trace-columns", "JobNo", "PieceID", "SampleID", "GageID")
@@ -283,6 +328,7 @@ def test_handoff_can_send_one_recheck_csv_to_excel(tmp_path, exports, monkeypatc
         "--recheck-output",
         companion,
         *traces,
+        encoding="ascii",
     )
 
     assert result.returncode == 0, result.stderr
@@ -307,7 +353,7 @@ def test_handoff_can_send_one_recheck_csv_to_excel(tmp_path, exports, monkeypatc
         "2026-W50,007,0007,C,B,WO-B,000008,S-B,G-02,2026-12-09T16:00:00,1253,1249,1252,Above,mm",
     ]
     standalone = tmp_path / "standalone.csv"
-    standalone_result = run_weekly(exports, standalone, "--recheck", *traces)
+    standalone_result = run_weekly(exports, standalone, "--recheck", *traces, encoding="ascii")
     assert standalone_result.returncode == 0, standalone_result.stderr
     assert companion.read_bytes() == standalone.read_bytes()
 

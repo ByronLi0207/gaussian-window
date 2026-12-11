@@ -160,9 +160,9 @@ gaussian-window shaft-week.csv --output shaft-week.md
 
 #### Read specifications inline
 
-Omit `--specs` when the readings file includes `Lower` and `Upper` (also `LSL` and `USL`) or `Nominal`, `LowTol` and `HighTol`. The limits are nominal minus the magnitude of `LowTol` and nominal plus nonnegative `HighTol`. A separate `--specs` file also accepts these headers. Exact headers take priority over aliases, and the summary identifies inline or automatically mapped limit columns. Supply `--spec-key` when the limits should agree across groups that share a part and drawing revision.
+Omit `--specs` when the readings file includes `Lower` and `Upper` (also `LSL` and `USL`) or `Nominal`, `LowTol` and `HighTol`. The limits are nominal minus the magnitude of `LowTol` and nominal plus nonnegative `HighTol`. A separate `--specs` file also accepts these headers. Exact headers take priority over aliases, and the summary identifies inline or automatically mapped limit columns. If both layouts depend on aliases, keep only the intended layout or select the direct limits with `--lower-column` and `--upper-column`. Supply `--spec-key` when the limits should agree across groups that share a part and drawing revision.
 
-The [CMM export](../examples/cmm-export.csv) includes an unused probe column, U.S. timestamps, a blank reading and a text error. Blank, non-numeric and non-finite readings are skipped and counted in the summary.
+The [CMM export](../examples/cmm-export.csv) includes an unused probe column, U.S. timestamps, a blank reading and a text error. Blank, non-numeric and non-finite readings are skipped and counted in the summary. With `--week`, dates are checked first to determine which rows belong to the selected week.
 
 ```sh
 gaussian-window examples/cmm-export.csv --group-by Machine PartNo SpecRev \
