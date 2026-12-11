@@ -492,7 +492,8 @@
         : kernel.windowMoments(a, second, { rtol });
       for (const field of reportingFields) {
         const quantity = field.id.slice(5);
-        field.innerHTML = formatValue(result[quantity], quantity === "mean" ? 9 : 6);
+        const significantDigits = field.closest("#calculator-output") ? 15 : 6;
+        field.innerHTML = formatValue(result[quantity], significantDigits);
       }
       const record = {
         mode: widthMode ? "width" : "endpoints",

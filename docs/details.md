@@ -231,9 +231,11 @@ On macOS this opens your browser. The calculator shows these results for the def
 
 | Result | Value |
 | --- | --- |
-| Log interval mass | `-814.7344690936271` |
-| Conditional mean | `40.000000499996666` |
-| Conditional variance | `8.333333290587094e-14` |
+| Log interval mass | `-814.734469093627` |
+| Conditional mean | `40.0000004999967` |
+| Conditional variance | `8.33333329058709e-14` |
+
+The table shows up to 15 significant digits. The conditional mean lies about 3.3 × 10<sup>−12</sup> below the interval midpoint of `40.0000005`. Copy or download the result as CSV to keep the full numerical precision.
 
 For yield estimates from process statistics and inspection limits, or for intervals with wide or open-ended limits, use the [scored CSV command](#save-a-scored-csv).
 
