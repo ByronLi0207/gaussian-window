@@ -1,6 +1,4 @@
-/* Plain article page for a statistics project demo.
-   Measurements follow the reference pages in ../shots (pkgdown sites, Distill, R Psychologist):
-   white page, one text column of about 720px, body 17px/1.6, headings no larger than 34px. */
+/* Plain article page for the calculator and validation results. */
 :root {
   --ink: #1f2328; --muted: #59636e; --rule: #d8dee4; --link: #0b5cad;
   --data: #006699; --data2: #949d48; --flag: #c0504d; --context: #b3b3b3; --grid: #e5e5e5;

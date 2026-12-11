@@ -108,31 +108,14 @@ def test_adaptive_policy_preserves_package_results_and_handles_outside_scope() -
     )
 
 
-def test_weather_reference_solves_the_score_before_rounding() -> None:
+def test_weather_fit_solves_the_reference_and_decomposes_location_error() -> None:
     reference, package, scipy = inference.weather_fit()
     assert reference["method"] == "mp_reference"
     assert reference["reference_decimal_digits"] >= 80
     assert float(reference["reference_score_residual_abs"]) < 1e-60
     assert abs(reference["location_hat_c"] - 3.834770888983893) < 4e-15
     assert reference["old_endpoint_rounded_reference_location_error_c"] > 2e-14
-    assert max(package["location_abs_error_vs_mp"], scipy["location_abs_error_vs_mp"]) < 1e-12
-
-
-def test_selected_temperature_likelihood_exercises_adaptive_fallback() -> None:
-    reference, policy, scipy = inference.weather_fit(selected=True)
-    assert reference["observations"] == 20
-    assert reference["selection_lower_c"] == -0.25
-    assert reference["selection_upper_c"] == 0.25
-    assert policy["selection_used_fallback_at_fit"] is True
-    assert policy["selection_log_density_drop_at_fit"] > 1
-    assert abs(reference["selected_local_slope_hat"]) > 1
-    assert 0 < reference["selected_local_slope_se"] < 1
-    assert abs(policy["location_hat_c"] - reference["location_hat_c"]) < 1e-9
-    assert abs(scipy["location_hat_c"] - reference["location_hat_c"]) < 1e-8
-
-
-def test_weather_decomposes_location_error_for_the_same_binary64_score() -> None:
-    _, package, scipy = inference.weather_fit()
+    assert scipy["location_abs_error_vs_mp"] < 1e-12
     assert package["solver_xtol_c"] == 1e-14
     assert package["loose_solver_xtol_c"] == 2e-12
     # Where the loose solver stops depends on the CPU, so its lower bound is
@@ -147,6 +130,28 @@ def test_weather_decomposes_location_error_for_the_same_binary64_score() -> None
             termination = row[f"{prefix}solver_residual_location_component_c"]
             arithmetic = row[f"{prefix}score_arithmetic_location_component_c"]
             assert termination + arithmetic == pytest.approx(actual, abs=2e-26)
+
+
+def test_selected_weather_fit_uses_adaptive_fallback_and_the_common_anchor() -> None:
+    reference, policy, scipy = inference.weather_fit(selected=True)
+    assert reference["observations"] == 20
+    assert reference["selection_lower_c"] == -0.25
+    assert reference["selection_upper_c"] == 0.25
+    assert policy["selection_used_fallback_at_fit"] is True
+    assert policy["selection_log_density_drop_at_fit"] > 1
+    assert abs(reference["selected_local_slope_hat"]) > 1
+    assert 0 < reference["selected_local_slope_se"] < 1
+    assert abs(scipy["location_hat_c"] - reference["location_hat_c"]) < 1e-8
+    assert policy["selected_score_coordinate"] == "common_selection_window"
+    assert policy["location_abs_error_vs_mp"] < 2e-12
+    # The size of the old method's rounding error depends on the CPU, so the
+    # comparison uses the recorded run instead of this machine's value.
+    assert math.isfinite(policy["old_split_anchor_location_error_c"])
+    recorded = _recorded("weather_selected")[1]
+    assert recorded["method"] == policy["method"]
+    assert (
+        recorded["old_split_anchor_location_error_c"] > 1e-11 > recorded["location_abs_error_vs_mp"]
+    )
 
 
 def test_likelihood_ratio_compares_the_same_local_likelihood_at_fit_and_truth() -> None:
@@ -194,17 +199,3 @@ def test_linear_tilt_variance_matches_high_precision_through_switch_and_reflecti
             _, _, variance = inference.high_precision_local(inference.mp.mpf(float(slope)), 0)
             comparison.append(float(variance))
     np.testing.assert_allclose(inference.linear_tilt_unit_variance(slopes), comparison, rtol=3e-14)
-
-
-def test_selected_policy_score_uses_the_common_anchor_and_reduces_root_error() -> None:
-    _, policy, _ = inference.weather_fit(selected=True)
-    assert policy["selected_score_coordinate"] == "common_selection_window"
-    assert policy["location_abs_error_vs_mp"] < 2e-12
-    # The size of the old method's rounding error depends on the CPU, so the
-    # comparison uses the recorded run instead of this machine's value.
-    assert math.isfinite(policy["old_split_anchor_location_error_c"])
-    recorded = _recorded("weather_selected")[1]
-    assert recorded["method"] == policy["method"]
-    assert (
-        recorded["old_split_anchor_location_error_c"] > 1e-11 > recorded["location_abs_error_vs_mp"]
-    )

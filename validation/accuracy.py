@@ -330,10 +330,6 @@ def tolerance_study():
     return rows
 
 
-def log_width_variance(value, width):
-    return 2 * math.log(width) + math.log(value) if value > 0 else math.nan
-
-
 def error_abs(estimate, target):
     if estimate is not None and math.isfinite(estimate):
         return float(abs(mp.mpf(estimate) - target))

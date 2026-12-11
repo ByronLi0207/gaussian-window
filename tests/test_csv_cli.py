@@ -16,7 +16,7 @@ def run_csv(path: Path, *options: str) -> subprocess.CompletedProcess[bytes]:
     )
 
 
-def test_csv_help_explains_how_to_save_standard_output():
+def test_csv_help_explains_standard_output_and_prefixed_results():
     result = subprocess.run(
         [sys.executable, "-m", "gaussian_window", "--help"],
         capture_output=True,
@@ -28,17 +28,6 @@ def test_csv_help_explains_how_to_save_standard_output():
     help_text = " ".join(result.stdout.split())
     assert "standard output" in help_text
     assert "gaussian-window input.csv > scored.csv" in help_text
-
-
-def test_csv_prefix_help_explains_which_results_are_included():
-    result = subprocess.run(
-        [sys.executable, "-m", "gaussian_window", "--help"],
-        capture_output=True,
-        check=False,
-        text=True,
-    )
-
-    assert result.returncode == 0
     option_help = result.stdout.partition("\n  --prefix PREFIX")[2].partition("\n\n")[0]
     help_text = " ".join(option_help.split())
     assert "prefix the yield_pct, below_ppm and above_ppm headers" in help_text
@@ -100,6 +89,8 @@ def test_quality_csv_maps_a_dirty_export_and_prefixes_all_results(tmp_path, deta
         "USL",
         "--loc-column",
         "mean",
+        "--loc-column",
+        " MEAN ",
         "--scale-column",
         "STDDEV",
         "--prefix",
@@ -182,44 +173,32 @@ def test_quality_csv_explains_how_to_fix_a_missing_mapped_header(tmp_path):
     assert "--loc-column" in diagnostic
 
 
-def test_quality_csv_rejects_conflicting_values_for_a_mapping_option(tmp_path):
+@pytest.mark.parametrize(
+    ("options", "column", "diagnostics"),
+    [
+        pytest.param(
+            ("--loc-column", "loc", "--loc-column", "target"),
+            "loc",
+            ("'loc' and 'target'", "Choose one header"),
+            id="conflicting-headers-for-one-role",
+        ),
+        pytest.param(
+            ("--loc-column", "lower"),
+            "lower",
+            ("--lower-column", "Use a different header for each role"),
+            id="one-header-for-two-roles",
+        ),
+    ],
+)
+def test_quality_csv_rejects_conflicting_header_mappings(tmp_path, options, column, diagnostics):
     path = tmp_path / "dup.csv"
     path.write_text("Lot,lower,upper,loc,scale,target\nB-22,9,11,10,0.125,11.5\n", encoding="utf-8")
 
-    result = run_csv(path, "--quality", "--loc-column", "loc", "--loc-column", "target")
+    result = run_csv(path, "--quality", *options)
 
-    assert_csv_error(result, 1, "loc")
+    assert_csv_error(result, 1, column)
     diagnostic = result.stderr.decode("utf-8")
-    assert path.name in diagnostic
-    assert "--loc-column" in diagnostic
-    assert "'loc' and 'target'" in diagnostic
-    assert "Choose one header" in diagnostic
-
-
-def test_quality_csv_rejects_a_column_mapped_to_two_roles(tmp_path):
-    path = tmp_path / "dup.csv"
-    path.write_text("Lot,lower,upper,loc,scale,target\nB-22,9,11,10,0.125,11.5\n", encoding="utf-8")
-
-    result = run_csv(path, "--quality", "--loc-column", "lower")
-
-    assert_csv_error(result, 1, "lower")
-    diagnostic = result.stderr.decode("utf-8")
-    assert path.name in diagnostic
-    assert "--lower-column" in diagnostic
-    assert "--loc-column" in diagnostic
-    assert "Use a different header for each role" in diagnostic
-
-
-def test_quality_csv_accepts_equivalent_values_for_a_mapping_option(tmp_path):
-    path = tmp_path / "dup.csv"
-    path.write_text("Lot,lower,upper,loc,scale,target\nB-22,9,11,10,0.125,11.5\n", encoding="utf-8")
-
-    expected = run_csv(path, "--quality", "--loc-column", "loc")
-    result = run_csv(path, "--quality", "--loc-column", "loc", "--loc-column", " LOC ")
-
-    assert result.returncode == expected.returncode == 0
-    assert result.stdout == expected.stdout
-    assert result.stderr == b""
+    assert all(message in diagnostic for message in (path.name, "--loc-column", *diagnostics))
 
 
 @pytest.mark.parametrize(

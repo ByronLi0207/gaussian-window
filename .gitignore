@@ -10,4 +10,5 @@ __pycache__/
 *.py[cod]
 /dist/
 /build/
+/validation/native/
 .DS_Store

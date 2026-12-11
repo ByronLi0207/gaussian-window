@@ -4,8 +4,7 @@ from __future__ import annotations
 
 import csv
 
-from figure_layout import finish, new_figure
-from figure_style import COLORS, SANS, style_axes
+from figure_style import COLORS, SANS, finish, new_figure, style_axes
 from make_figures import CREDIT, HERE, scientific
 from matplotlib.ticker import NullLocator
 

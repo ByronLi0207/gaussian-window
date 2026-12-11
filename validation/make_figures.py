@@ -6,8 +6,7 @@ import csv
 import json
 from pathlib import Path
 
-from figure_layout import finish, new_figure
-from figure_style import COLORS, SANS, style_axes
+from figure_style import COLORS, SANS, finish, new_figure, style_axes
 from matplotlib.ticker import NullLocator
 
 HERE = Path(__file__).resolve().parent
