@@ -222,9 +222,9 @@ Choose `--output mes-recheck.csv` for Excel. Import the CSV and set `PieceID` to
 
 ### Prepare a weekly shift handoff
 
-Use `--readings` for each additional export. Each file uses the same mapped headers. Pass each shift export once. Use `--handoff` with an ISO week to write one Markdown file with the group summary and the readings to recheck.
+Use `--readings` for each additional export. Each file uses the same mapped headers. Pass each shift export once. If two files have identical contents, the terminal names both files and the report counts both. Remove one from the command to count it once. Use `--handoff` with an ISO week to write one Markdown file with the group summary and the readings to recheck.
 
-Supply the outside diameters in mm, a drawing limits CSV, and the control-chart decisions for the selected week. The decision CSV needs every `--group-by` header plus `Status`. Use one row per group with `Confirmed`, `Out of control` or `Pending`. Match the original key values exactly, including leading zeros. Missing decisions show as `Pending`. Use PPM and Ppk for capability only after stability and normal fit are confirmed. [Process capability guidance](https://www.itl.nist.gov/div898/handbook/pmc/section1/pmc16.htm)
+Supply the outside diameters in mm, a drawing limits CSV, and the control-chart decisions for the selected week. The decision CSV needs every `--group-by` header plus `Status`. Use one row per group with `Confirmed`, `Out of control` or `Pending`. Keep case and leading zeros. An exact group key takes priority, and surrounding spaces are ignored when they leave a single matching group. The terminal and Markdown report list decision rows with no clear match in the selected week. Missing decisions show as `Pending`. Use PPM and Ppk for capability only after stability and normal fit are confirmed. [Process capability guidance](https://www.itl.nist.gov/div898/handbook/pmc/section1/pmc16.htm)
 
 These synthetic exports contain 1,200 readings from three lathes, two shifts and two weeks, with five pieces per sample. Drawing revision F tightens the OD-250 upper limit from 25.050 to 25.040 mm. [Shift A](../examples/mes-week-shift-a.csv), [shift B](../examples/mes-week-shift-b.csv), [limits](../examples/mes-week-limits.csv) and [SPC decisions](../examples/mes-week-spc.csv).
 

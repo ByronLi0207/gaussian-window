@@ -8,10 +8,12 @@ import re
 import shutil
 import sys
 import tempfile
-from collections.abc import Iterator
+from collections import defaultdict
+from collections.abc import Iterable, Iterator
 from contextlib import contextmanager
 from datetime import datetime
 from decimal import Decimal
+from hashlib import file_digest
 from itertools import combinations
 from pathlib import Path
 from typing import TextIO
@@ -377,20 +379,42 @@ def _stability(value: str, line: int, column: str) -> str:
     return label
 
 
-def _read_spc(path: Path, group_by: list[str]) -> dict[tuple[str, ...], str]:
+def _read_spc(
+    path: Path, group_by: list[str], week: str, groups: Iterable[tuple[str, ...]]
+) -> tuple[dict[tuple[str, ...], str], list[str]]:
+    groups_by_trimmed_key: dict[tuple[str, ...], list[tuple[str, ...]]] = defaultdict(list)
+    for _, *parts in groups:
+        groups_by_trimmed_key[tuple(part.strip() for part in parts)].append(tuple(parts))
     statuses: dict[tuple[str, ...], str] = {}
+    seen: set[tuple[str, ...]] = set()
+    warnings = []
     with _export_records(path) as (line, header, rows):
         *key_columns, status_column = _export_columns(header, line, [*group_by, "Status"])
         key_label = ", ".join(header[index] for index in key_columns)
         for row_line, row in rows:
             key = _group_key(row, row_line, header, key_columns)
-            if key in statuses:
+            trimmed = tuple(part.strip() for part in key)
+            if trimmed in seen:
                 raise ValueError(
-                    f"line {row_line}, column {key_label!r}: duplicate SPC group key {key!r}. "
-                    "Keep one status row per group."
+                    f"line {row_line}, column {key_label!r}: duplicate SPC group key {trimmed!r}. "
+                    "Keep one status row per group. Surrounding spaces do not distinguish keys."
                 )
-            statuses[key] = _stability(row[status_column], row_line, header[status_column])
-    return statuses
+            seen.add(trimmed)
+            status = _stability(row[status_column], row_line, header[status_column])
+            matches = groups_by_trimmed_key.get(trimmed, [])
+            if key in matches:
+                statuses[key] = status
+            elif len(matches) == 1:
+                statuses[matches[0]] = status
+            else:
+                reason = (
+                    "matches multiple readings groups" if matches else "matches no readings group"
+                )
+                warnings.append(
+                    f"line {row_line}, columns {key_label!r}: SPC group {key!r} with status "
+                    f"{status!r} {reason} in {week}. Check these values against the readings CSVs."
+                )
+    return statuses, warnings
 
 
 def _recheck_columns(
@@ -437,7 +461,6 @@ def _write_raw_report(
     args: argparse.Namespace, readings: list[Path], lower: str, upper: str, output: Path
 ) -> str:
     specs = _read_specs(args.specs, args.spec_key, lower, upper)
-    statuses = _read_spc(args.spc_status, args.group_by) if args.spc_status is not None else {}
     groups: dict[tuple[str, ...], tuple[tuple[Decimal, Decimal], list[Decimal]]] = {}
     rechecks: list[tuple[object, ...]] = []
     count = 0
@@ -537,6 +560,11 @@ def _write_raw_report(
             week=args.week,
             source_files=sources,
         )
+    statuses, spc_warnings = (
+        _read_spc(args.spc_status, args.group_by, args.week, groups)
+        if args.spc_status is not None
+        else ({}, [])
+    )
     reports = [
         summarize_group(
             key,
@@ -547,15 +575,19 @@ def _write_raw_report(
         )
         for key, (limits, values) in groups.items()
     ]
-    return write_report(
+    conclusion = write_report(
         output,
         summary_keys,
         reports,
         source_files=sources if args.date_column is not None or len(readings) > 1 else None,
         spc_file=args.spc_status.name if args.spc_status is not None else None,
+        spc_warnings=spc_warnings,
         reading=reading if with_stability else None,
         recheck=(recheck_header, rechecks, count) if args.handoff else None,
     )
+    for warning in spc_warnings:
+        print(f"gaussian-window: warning: {args.spc_status}: {warning}", file=sys.stderr)
+    return conclusion
 
 
 def _scored_row(key: tuple[str, ...], fields: dict[str, str], line: int) -> ReportRow:
@@ -628,6 +660,22 @@ def _scored_report(path: Path) -> tuple[tuple[str, ...], list[ReportRow]]:
         if not result:
             raise ValueError(f"line {line}, column 'Unit': add at least one scored group.")
     return keys, result
+
+
+def _warn_identical_readings(readings: list[Path]) -> None:
+    by_digest: dict[bytes, Path] = {}
+    for path in readings:
+        if not path.is_file():
+            continue
+        with path.open("rb") as source:
+            digest = file_digest(source, "sha256").digest()
+        first = by_digest.setdefault(digest, path)
+        if first != path:
+            print(
+                f"gaussian-window: warning: {path} has identical contents to {first}. "
+                "Both files count toward the results. Remove one from the command to count it once.",
+                file=sys.stderr,
+            )
 
 
 def _measurement_command(args: argparse.Namespace) -> int:
@@ -707,6 +755,8 @@ def _measurement_command(args: argparse.Namespace) -> int:
             for name, options in (("lower", lower), ("upper", upper)):
                 if len({option.strip().casefold() for option in options}) > 1:
                     raise ValueError(f"Choose one header for --{name}-column.")
+            if len(readings) > 1:
+                _warn_identical_readings(readings)
             conclusion = _write_raw_report(args, readings, lower[0], upper[0], output)
     except (OSError, ValueError) as exc:
         print(f"gaussian-window: {exc}", file=sys.stderr)

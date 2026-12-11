@@ -2,7 +2,7 @@
 
 import csv
 import re
-from collections.abc import Iterator
+from collections.abc import Iterator, Sequence
 from contextlib import contextmanager
 from dataclasses import dataclass
 from datetime import date
@@ -182,6 +182,7 @@ def _markdown_report(
     *,
     source_files: tuple[tuple[str, ...], str] | None,
     spc_file: str | None = None,
+    spc_warnings: Sequence[str] = (),
     reading: str | None = None,
     handoff: bool = False,
 ) -> None:
@@ -218,7 +219,13 @@ def _markdown_report(
             "sample mean and sample standard deviation.\n"
         )
     if spc_file is not None:
-        destination.write(f"SPC status from {spc_file.translate(_MARKDOWN_ESCAPES)}.\n")
+        name = spc_file.translate(_MARKDOWN_ESCAPES)
+        destination.write(f"SPC status from {name}.\n")
+        if spc_warnings:
+            destination.write("\n")
+            for warning in spc_warnings:
+                destination.write(f"- {name}: {warning.translate(_MARKDOWN_ESCAPES)}\n")
+            destination.write("\n")
     if show_stability:
         destination.write(
             "Stability comes from an external control-chart review. Missing decisions are Pending. "
@@ -321,6 +328,7 @@ def write_report(
     *,
     source_files: tuple[tuple[str, ...], str] | None = None,
     spc_file: str | None = None,
+    spc_warnings: Sequence[str] = (),
     reading: str | None = None,
     recheck: tuple[tuple[str, ...], list[tuple[object, ...]], int] | None = None,
 ) -> str:
@@ -334,6 +342,7 @@ def write_report(
                 rows,
                 source_files=source_files,
                 spc_file=spc_file,
+                spc_warnings=spc_warnings,
                 reading=reading,
                 handoff=recheck is not None,
             )

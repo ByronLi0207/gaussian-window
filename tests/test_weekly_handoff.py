@@ -216,11 +216,73 @@ def test_weekly_csv_omits_empty_estimates_but_keeps_stability(tmp_path, exports)
     assert row["Stability"] == "Confirmed" and row["Observed total"] == "1"
 
 
+def test_spc_matches_keys_with_surrounding_spaces(tmp_path, exports):
+    spc = exports[-1]
+    spc.write_text(
+        'Status,ShiftCode,DrawingRev,Item,Cell\n  Out of CONTROL  ," B ",C, 0007 ," 007  "\n',
+        encoding="utf-8-sig",
+    )
+    output = tmp_path / "weekly.csv"
+    result = run_weekly(exports, output, "--spc-status", spc)
+
+    assert result.returncode == 0, result.stderr
+    assert not result.stderr
+    with output.open(encoding="utf-8-sig", newline="") as stream:
+        rows = {row["Cell"]: row["Stability"] for row in csv.DictReader(stream)}
+    assert rows["007"] == "Out of control"
+
+
+@pytest.mark.parametrize("extension", ["csv", "md"])
+def test_weekly_lists_each_unmatched_spc_row(tmp_path, exports, extension):
+    spc = exports[-1]
+    with spc.open("a", encoding="utf-8") as stream:
+        stream.write("Out of control,B,C,0007,O07\n\nConfirmed,A,C,0007,OLD-CELL\n")
+    output = tmp_path / f"weekly.{extension}"
+    result = run_weekly(exports, output, "--spc-status", spc)
+
+    assert result.returncode == 0, result.stderr
+    diagnostics = result.stderr.splitlines()
+    assert len(diagnostics) == 2
+    for message, line, key, decision in zip(
+        diagnostics, (6, 8), ("O07", "OLD-CELL"), ("Out of control", "Confirmed"), strict=True
+    ):
+        assert f"{spc}: line {line}" in message
+        assert "column" in message.casefold() and "shiftcode" in message.casefold()
+        assert key in message and decision in message and "2026-W50" in message
+    if extension == "md":
+        document = html.unescape(output.read_text(encoding="utf-8"))
+        assert f"{spc.name}: line 6" in document and "O07" in document
+        assert f"{spc.name}: line 8" in document and "OLD-CELL" in document
+    else:
+        with output.open(encoding="utf-8-sig", newline="") as stream:
+            rows = list(csv.DictReader(stream))
+        assert len(rows) == 4 and all(row["Week"] == "2026-W50" for row in rows)
+
+
+def test_spc_warns_when_trimmed_key_matches_multiple_groups(tmp_path, exports):
+    second, spc = exports[1], exports[-1]
+    with second.open("a", encoding="utf-8") as stream:
+        stream.write('"1,250",000011,WO-B,G-02,S-B,0007,2026-12-12,B,C,"007 "\n')
+    spc.write_text(
+        'Status,ShiftCode,DrawingRev,Item,Cell\nOut of control,B,C,0007," 007"\n',
+        encoding="utf-8-sig",
+    )
+    output = tmp_path / "weekly.csv"
+    result = run_weekly(exports, output, "--spc-status", spc)
+
+    assert result.returncode == 0, result.stderr
+    assert f"{spc}: line 2" in result.stderr and "multiple" in result.stderr
+    with output.open(encoding="utf-8-sig", newline="") as stream:
+        rows = {row["Cell"]: row["Stability"] for row in csv.DictReader(stream)}
+    assert rows["007"] == rows["007 "] == "Pending"
+
+
 @pytest.mark.parametrize(
     ("row", "detail", "hint"),
     [
         ("stable,A,C,0007,MISSING", "status", "confirmed"),
         ("Confirmed,B,C,0007,007", "duplicate", "one"),
+        ("Confirmed,B,C,0007, 007 ", "duplicate", "one"),
     ],
 )
 def test_invalid_spc_reports_location_and_preserves_output(tmp_path, exports, row, detail, hint):
@@ -268,6 +330,24 @@ def test_weekly_rejects_duplicate_inputs_and_output_at_an_input_path(tmp_path, e
     assert overwrite.returncode == 2
     assert "different from the input files" in overwrite.stderr
     assert second.read_bytes() == original
+
+
+@pytest.mark.parametrize(("source_index", "group", "samples"), [(0, "LATHE-é", 8), (1, "007", 6)])
+def test_weekly_warns_about_identical_readings_files(
+    tmp_path, exports, source_index, group, samples
+):
+    source = exports[source_index]
+    copy = tmp_path / "copied-shift.csv"
+    copy.write_bytes(source.read_bytes())
+    output = tmp_path / "weekly.csv"
+    result = run_weekly(exports, output, "--readings", copy)
+
+    assert result.returncode == 0, result.stderr
+    assert "identical" in result.stderr and "count" in result.stderr
+    assert str(source) in result.stderr and str(copy) in result.stderr
+    with output.open(encoding="utf-8-sig", newline="") as stream:
+        counts = {row["Cell"]: int(row["Sample count"]) for row in csv.DictReader(stream)}
+    assert counts[group] == samples
 
 
 @pytest.mark.parametrize(
