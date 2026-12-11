@@ -179,9 +179,11 @@ def _write_table(
     destination.writelines(_markdown_row(row) for row in rows)
 
 
-def _source_note(source_files: tuple[tuple[str, ...], str]) -> str:
+def _source_note(source_files: tuple[tuple[str, ...], str | None]) -> str:
     readings, specs = source_files
     names = ", ".join(name.translate(_MARKDOWN_ESCAPES) for name in readings)
+    if specs is None:
+        return f"Readings and limits from {names}.\n"
     return f"Readings from {names}. Limits from {specs.translate(_MARKDOWN_ESCAPES)}.\n"
 
 
@@ -190,11 +192,12 @@ def _markdown_report(
     keys: tuple[str, ...],
     rows: list[ReportRow],
     *,
-    source_files: tuple[tuple[str, ...], str] | None,
+    source_files: tuple[tuple[str, ...], str | None] | None,
     spc_file: str | None = None,
     spc_warnings: Sequence[str] = (),
     reading: str | None = None,
     handoff: bool = False,
+    notes: Sequence[str] = (),
 ) -> None:
     first_column = 0
     if keys[0] == "Week":
@@ -233,6 +236,8 @@ def _markdown_report(
         destination.write(f"Measurement column: {reading.translate(_MARKDOWN_ESCAPES)}.\n")
     if source_files is not None:
         destination.write(_source_note(source_files))
+    for note in notes:
+        destination.write(note.translate(_MARKDOWN_ESCAPES) + "\n")
     if source_files is not None or show_stability:
         destination.write(
             "Predicted PPM assumes a normal distribution for each group, fitted using its "
@@ -367,7 +372,8 @@ def write_recheck(
     count: int,
     unit: str,
     week: str | None,
-    source_files: tuple[tuple[str, ...], str],
+    source_files: tuple[tuple[str, ...], str | None],
+    notes: Sequence[str] = (),
 ) -> str:
     conclusion = _recheck_conclusion(rows, count, week)
     with _report_destinations(output) as (destination,):
@@ -376,7 +382,10 @@ def write_recheck(
             destination.write(
                 f"{conclusion}\n\nReadings and limits in {unit.translate(_MARKDOWN_ESCAPES)}.\n\n"
             )
-            destination.write(_source_note(source_files) + "\n")
+            destination.write(_source_note(source_files))
+            for note in notes:
+                destination.write(note.translate(_MARKDOWN_ESCAPES) + "\n")
+            destination.write("\n")
             _write_table(destination, header[first_column:], (row[first_column:] for row in rows))
         else:
             _write_recheck_csv(destination, header, rows, unit)
@@ -388,12 +397,13 @@ def write_report(
     keys: tuple[str, ...],
     rows: list[ReportRow],
     *,
-    source_files: tuple[tuple[str, ...], str] | None = None,
+    source_files: tuple[tuple[str, ...], str | None] | None = None,
     spc_file: str | None = None,
     spc_warnings: Sequence[str] = (),
     reading: str | None = None,
     recheck: tuple[tuple[str, ...], list[tuple[object, ...]], int] | None = None,
     recheck_output: Path | None = None,
+    notes: Sequence[str] = (),
 ) -> str:
     if recheck is None:
         rows.sort(key=lambda row: row.prediction.total_ppm if row.prediction else -1, reverse=True)
@@ -413,6 +423,7 @@ def write_report(
                 spc_warnings=spc_warnings,
                 reading=reading,
                 handoff=recheck is not None,
+                notes=notes,
             )
             if recheck is not None:
                 header, readings, _ = recheck

@@ -101,7 +101,7 @@ Check the available options with `gaussian-window --help`. The help includes the
 
 Build a weekly shaft diameter report from 36 example readings taken before inspection sorting. Run from the checkout. [Synthetic gage export](../examples/gage-export.csv) and [synthetic drawing limits](../examples/shaft-specs.csv).
 
-The `--specs` option requires `--unit`. Use the same unit for the readings and limits, such as `--unit mm` for millimeters.
+Pass the unit shared by the readings and limits with `--unit`, such as `--unit mm` for millimeters.
 
 ```sh
 gaussian-window examples/gage-export.csv --specs examples/shaft-specs.csv \
@@ -156,6 +156,26 @@ If you already have `shaft-week.csv`, you can build the same table from its rows
 
 ```sh
 gaussian-window shaft-week.csv --output shaft-week.md
+```
+
+#### Read specifications inline
+
+Omit `--specs` when the readings file includes `Lower` and `Upper` (also `LSL` and `USL`) or `Nominal`, `LowTol` and `HighTol`. The limits are nominal minus the magnitude of `LowTol` and nominal plus nonnegative `HighTol`. A separate `--specs` file also accepts these headers. Exact headers take priority over aliases, and the summary identifies inline or automatically mapped limit columns. Supply `--spec-key` when the limits should agree across groups that share a part and drawing revision.
+
+The [CMM export](../examples/cmm-export.csv) includes an unused probe column, U.S. timestamps, a blank reading and a text error. Blank, non-numeric and non-finite readings are skipped and counted in the summary.
+
+```sh
+gaussian-window examples/cmm-export.csv --group-by Machine PartNo SpecRev \
+  --spec-key PartNo SpecRev --value-column OD_mm --date-column MeasuredAt \
+  --unit mm --output cmm-week.md
+```
+
+```text
+Highest predicted total: 2026-W50 / CMM-02 / SFT-25 / C, 407503 PPM (mostly below the lower limit).
+Predicted PPM and Ppk are point estimates. Rankings based on few readings per group are unreliable.
+Limit columns in cmm-export.csv: Nominal, LowTol, HighTol.
+Skipped 2 readings with blank or non-numeric values.
+Wrote cmm-week.md
 ```
 
 #### List readings for recheck

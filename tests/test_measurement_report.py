@@ -80,6 +80,84 @@ def read_report(path):
         return rows.fieldnames, list(rows)
 
 
+@pytest.mark.parametrize("spec_source", ["inline", "separate"])
+def test_measurement_reads_nominal_and_tolerances(tmp_path, spec_source):
+    raw = tmp_path / "cmm-export.csv"
+    output = tmp_path / "cmm-week.csv"
+    header = "MeasuredAt,Machine,PartNo,SpecRev,OD_mm,Probe"
+    readings = [
+        "12/07/2026 08:00,CMM-02,0007,C,24.92,Probe-A",
+        "12/07/2026 08:10,CMM-02,0007,C,24.96,Probe-A",
+        "12/07/2026 08:20,CMM-02,0007,C,25.00,Probe-A",
+    ]
+    spec_options = ()
+    if spec_source == "inline":
+        header += ",Nominal,LowTol,HighTol,Target,Lower Tolerance,Upper Tolerance,LSL,USL"
+        readings = [f"{row},25.00,-0.05,+0.06,99.00,0.10,0.20,0,100" for row in readings]
+        selection = "Limit columns in cmm-export.csv: Nominal, LowTol, HighTol."
+    else:
+        specs = tmp_path / "cmm-limits.csv"
+        specs.write_text(
+            "PartNo,SpecRev,Target,Lower Tolerance,Upper Tolerance\n0007,C,25.00,0.05,0.06\n",
+            encoding="utf-8",
+        )
+        spec_options = ("--specs", specs, "--spec-key", "PartNo", "SpecRev")
+        selection = "Limit columns in cmm-limits.csv: Target, Lower Tolerance, Upper Tolerance."
+    raw.write_text("\n".join([header, *readings]) + "\n", encoding="utf-8")
+
+    result = run_cli(
+        raw,
+        *spec_options,
+        "--group-by",
+        "Machine",
+        "PartNo",
+        "SpecRev",
+        "--value-column",
+        "OD_mm",
+        "--date-column",
+        "MeasuredAt",
+        "--unit",
+        "mm",
+        "--output",
+        output,
+    )
+
+    assert result.returncode == 0, result.stderr
+    assert selection in result.stdout.splitlines()
+    headers, [row] = read_report(output)
+    assert "Probe" not in headers
+    assert (row["Week"], row["PartNo"], row["Sample count"]) == ("2026-W50", "0007", "3")
+    assert (row["Lower limit"], row["Upper limit"]) == ("24.95", "25.06")
+    assert row["Observed below"] == "1"
+    assert float(row["Ppk"]) == pytest.approx(1 / 12)
+
+
+def test_measurement_skips_invalid_readings_and_reports_count(tmp_path):
+    raw = tmp_path / "cmm-export.csv"
+    raw.write_text(
+        "MeasuredAt,Machine,PartNo,SpecRev,OD_mm\n"
+        "12/07/2026 08:00,CMM-02,0007,C,24.92\n"
+        "12/07/2026 08:10,CMM-02,0007,C,\n"
+        "12/07/2026 08:20,CMM-02,0007,C,ERR\n"
+        "12/07/2026 08:30,CMM-02,0007,C,24.96\n"
+        "12/07/2026 08:40,CMM-02,0007,C,25.00\n"
+        "12/14/2026 08:00,CMM-02,0007,C,ERR\n",
+        encoding="utf-8",
+    )
+    specs = tmp_path / "cmm-limits.csv"
+    specs.write_text("PartNo,SpecRev,LSL_mm,USL_mm\n0007,C,24.95,25.06\n", encoding="utf-8")
+    output = tmp_path / "cmm-week.md"
+
+    result = run_report(raw, specs, output, "--date-column", "MeasuredAt", "--week", "2026-W50")
+
+    assert result.returncode == 0, result.stderr
+    summary = "Skipped 2 readings with blank or non-numeric values."
+    assert summary in result.stdout.splitlines()
+    report = output.read_text(encoding="utf-8")
+    assert summary in report.splitlines()
+    assert "| CMM-02 | 0007 | C | 24.95 | 25.06 | 1/3 (1, 0) |" in report
+
+
 @pytest.mark.parametrize("report_kind", ["csv", "markdown", "reranked"])
 def test_small_sample_ranking_cautions_in_terminal_and_markdown(tmp_path, report_kind):
     examples = Path(__file__).resolve().parents[1] / "examples"

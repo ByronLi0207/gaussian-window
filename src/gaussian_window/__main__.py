@@ -12,7 +12,7 @@ from collections import defaultdict
 from collections.abc import Callable, Iterable, Iterator
 from contextlib import contextmanager
 from datetime import datetime
-from decimal import Decimal
+from decimal import Decimal, localcontext
 from hashlib import file_digest
 from itertools import combinations
 from pathlib import Path
@@ -46,6 +46,19 @@ _COORDINATES = ("lower", "upper", "loc")
 _GAP_REL_TOL = 1e-8
 _GROUPED = re.compile(r"[+-]?[1-9][0-9]{0,2}(?:,[0-9]{3})+(?:\.[0-9]*)?(?:[eE][+-]?[0-9]+)?")
 _INFINITIES = {"inf", "+inf", "-inf", "infinity", "+infinity", "-infinity"}
+_LIMIT_HEADERS = (
+    ("lower", "lsl", "lower limit", "lower_limit", "lowerlimit"),
+    ("upper", "usl", "upper limit", "upper_limit", "upperlimit"),
+)
+_TOLERANCE_HEADERS = (
+    ("nominal", "nominal value", "nominal_value", "target"),
+    ("lowtol", "low tol", "low_tol", "lower tol", "lower tol.", "lower tolerance"),
+    ("hightol", "high tol", "high_tol", "upper tol", "upper tol.", "upper tolerance"),
+)
+
+
+class _UnreadableNumber(ValueError):
+    """A blank, non-numeric, or non-finite cell."""
 
 
 def _records(source: TextIO) -> Iterator[tuple[int, list[str]]]:
@@ -127,23 +140,30 @@ def _number(cell: str, line: int, column: str, *, allow_infinity: bool) -> float
     cell = cell.strip()
     location = f"line {line}, column {column!r}"
     if not cell:
-        raise ValueError(f"{location}: missing value. Enter a number.")
-    if "," in cell:
-        if not _GROUPED.fullmatch(cell):
-            raise ValueError(
-                f"{location}: Use a decimal point, as in 0.125. For thousands separators, "
-                "start with one to three digits and no leading zero. "
-                "Use groups of three digits after each comma."
-            )
-        cell = cell.replace(",", "")
+        raise _UnreadableNumber(f"{location}: missing value. Enter a number.")
+    bad_grouping = "," in cell and not _GROUPED.fullmatch(cell)
+    grouping_error = (
+        f"{location}: Use a decimal point, as in 0.125. For thousands separators, "
+        "start with one to three digits and no leading zero. "
+        "Use groups of three digits after each comma."
+    )
     try:
-        value = float(cell)
+        value = float(cell.replace(",", ""))
     except ValueError as exc:
-        raise ValueError(f"{location}: expected a number. Enter a numeric value.") from exc
+        message = (
+            grouping_error
+            if bad_grouping
+            else (f"{location}: expected a number. Enter a numeric value.")
+        )
+        raise _UnreadableNumber(message) from exc
+    if bad_grouping:
+        raise ValueError(grouping_error)
     if allow_infinity and cell.casefold() in _INFINITIES:
         return value
     if not math.isfinite(value):
-        raise ValueError(f"{location}: expected a finite number. Enter a finite numeric value.")
+        raise _UnreadableNumber(
+            f"{location}: expected a finite number. Enter a finite numeric value."
+        )
     return value
 
 
@@ -344,12 +364,96 @@ def _iso_week(value: str) -> str:
     )
 
 
+def _limit_columns(
+    header: list[str], line: int, overrides: tuple[str | None, str | None]
+) -> list[str]:
+    names = {name.casefold(): name for name in header}
+
+    def matches(role: str, *aliases: str) -> list[str]:
+        if role in names:
+            return [names[role]]
+        return [names[alias] for alias in aliases if alias in names]
+
+    direct = [
+        [override] if override is not None else matches(*role)
+        for role, override in zip(_LIMIT_HEADERS, overrides, strict=True)
+    ]
+    tolerances = [matches(*role) for role in _TOLERANCE_HEADERS]
+    if any(override is not None for override in overrides):
+        # Use the exact-header diagnostic if a direct limit is missing.
+        choices = [found or [role[0]] for found, role in zip(direct, _LIMIT_HEADERS, strict=True)]
+    elif all(role[0] in names for role in _LIMIT_HEADERS):
+        choices = direct
+    elif all(role[0] in names for role in _TOLERANCE_HEADERS):
+        choices = tolerances
+    else:
+        choices = direct if all(direct) else tolerances
+    if not all(choices):
+        raise ValueError(
+            f"line {line}, column 'lower, upper': missing specification columns. "
+            "Supply lower and upper limits, or Nominal, LowTol and HighTol."
+        )
+    for found in choices:
+        if len(found) > 1:
+            raise ValueError(
+                f"line {line}, column {', '.join(found)!r}: ambiguous specification headers. "
+                "Keep only one header for each limit or tolerance."
+            )
+    return [found[0] for found in choices]
+
+
+def _spec_limits(
+    row: list[str], line: int, header: list[str], columns: list[int]
+) -> tuple[Decimal, Decimal]:
+    low, high, *extra = (_decimal_value(row[index], line, header[index]) for index in columns)
+    if extra:
+        nominal, low_tol, high_tol = low, high, extra[0]
+        if high_tol < 0:
+            raise ValueError(
+                f"line {line}, column {header[columns[2]]!r}: enter a nonnegative upper tolerance."
+            )
+        nonzero = [value for value in (nominal, low_tol, high_tol) if value]
+        # Retain tolerances smaller than the nominal's last representable float step.
+        with localcontext() as context:
+            highest = max((value.adjusted() for value in nonzero), default=0)
+            lowest = min((int(value.as_tuple().exponent) for value in nonzero), default=0)
+            context.prec = max(context.prec, highest - lowest + 2)
+            low = nominal - low_tol.copy_abs()
+            high = nominal + high_tol
+        if low >= high:
+            raise ValueError(
+                f"line {line}, column {header[columns[2]]!r}: "
+                "enter a nonzero lower or upper tolerance."
+            )
+    elif low >= high:
+        raise ValueError(
+            f"line {line}, column {header[columns[1]]!r}: "
+            f"enter a value greater than {header[columns[0]]!r}."
+        )
+    return low, high
+
+
+def _limit_note(path: Path, names: Iterable[str]) -> str:
+    return f"Limit columns in {path.name}: {', '.join(names)}."
+
+
 def _read_specs(
-    path: Path, spec_keys: list[str], lower: str, upper: str
+    path: Path,
+    spec_keys: list[str],
+    overrides: tuple[str | None, str | None],
+    notes: list[str],
 ) -> dict[tuple[str, ...], tuple[Decimal, Decimal]]:
     specs = {}
     with _export_records(path) as (line, header, rows):
-        *key_columns, low, high = _export_columns(header, line, [*spec_keys, lower, upper])
+        names = _limit_columns(header, line, overrides)
+        columns = _export_columns(header, line, [*spec_keys, *names])
+        key_columns, limit_columns = columns[: len(spec_keys)], columns[len(spec_keys) :]
+        requested = tuple(
+            name.strip().casefold() if name is not None else role[0]
+            for name, role in zip(overrides, _LIMIT_HEADERS, strict=True)
+        )
+        if tuple(header[index].casefold() for index in limit_columns) != requested:
+            notes.append(_limit_note(path, (header[index] for index in limit_columns)))
         key_label = ", ".join(header[index] for index in key_columns)
         for row_line, row in rows:
             key = _group_key(row, row_line, header, key_columns)
@@ -358,14 +462,7 @@ def _read_specs(
                     f"line {row_line}, column {key_label!r}: duplicate specification key {key!r}. "
                     "Keep one specification row per key."
                 )
-            low_value = _decimal_value(row[low], row_line, header[low])
-            high_value = _decimal_value(row[high], row_line, header[high])
-            if low_value >= high_value:
-                raise ValueError(
-                    f"line {row_line}, column {header[high]!r}: "
-                    f"enter a value greater than {header[low]!r}."
-                )
-            specs[key] = low_value, high_value
+            specs[key] = _spec_limits(row, row_line, header, limit_columns)
         if not specs:
             raise ValueError(f"line {line}, column {key_label!r}: add at least one specification.")
     return specs
@@ -461,15 +558,18 @@ def _recheck_columns(
 def _write_raw_report(
     args: argparse.Namespace,
     readings: list[Path],
-    lower: str,
-    upper: str,
+    spec_keys: list[str],
+    overrides: tuple[str | None, str | None],
     output: Path,
     warn: Callable[[str], None],
 ) -> str:
-    specs = _read_specs(args.specs, args.spec_key, lower, upper)
+    notes: list[str] = []
+    inline = args.specs is None
+    specs = {} if inline else _read_specs(args.specs, spec_keys, overrides, notes)
     groups: dict[tuple[str, ...], tuple[tuple[Decimal, Decimal], list[Decimal]]] = {}
     rechecks: list[tuple[object, ...]] = []
     count = 0
+    skipped = 0
     summary_keys: tuple[str, ...] = ()
     recheck_header: tuple[str, ...] = ()
     first_header = (1, args.date_column or args.value_column)
@@ -482,10 +582,14 @@ def _write_raw_report(
             selected = [*args.group_by, args.value_column]
             if args.date_column is not None:
                 selected.append(args.date_column)
-            indices = _export_columns(header, line, selected)
+            limit_names = _limit_columns(header, line, overrides) if inline else []
+            indices = _export_columns(header, line, [*selected, *limit_names])
+            limit_columns = indices[len(selected) :]
+            if inline:
+                notes.append(_limit_note(path, (header[index] for index in limit_columns)))
             nkeys = len(args.group_by)
             key_columns, value_column = indices[:nkeys], indices[nkeys]
-            date_column = indices[-1] if args.date_column is not None else None
+            date_column = indices[nkeys + 1] if args.date_column is not None else None
             keys = tuple(header[index] for index in key_columns)
             if path == readings[0]:
                 summary_keys = ("Week", *keys) if date_column is not None else keys
@@ -514,7 +618,7 @@ def _write_raw_report(
                         "Rename this group column in the input."
                     )
             by_name = {header[index].casefold(): index for index in key_columns}
-            spec_columns = [by_name[name.strip().casefold()] for name in args.spec_key]
+            spec_columns = [by_name[name.strip().casefold()] for name in spec_keys]
             spec_label = ", ".join(header[index] for index in spec_columns)
             for row_line, row in rows:
                 timestamp = row[date_column] if date_column is not None else ""
@@ -525,16 +629,28 @@ def _write_raw_report(
                 )
                 if args.week is not None and week != args.week:
                     continue
+                try:
+                    value = _decimal_value(row[value_column], row_line, header[value_column])
+                except _UnreadableNumber:
+                    skipped += 1
+                    continue
                 key = _group_key(row, row_line, header, key_columns)
                 spec_key = tuple(row[index] for index in spec_columns)
-                if spec_key not in specs:
+                if inline:
+                    limits = _spec_limits(row, row_line, header, limit_columns)
+                    if specs.setdefault(spec_key, limits) != limits:
+                        raise ValueError(
+                            f"line {row_line}, column {spec_label!r}: conflicting limits for "
+                            f"specification key {spec_key!r}. Use the same limits per key "
+                            "or include the drawing revision in --spec-key."
+                        )
+                elif spec_key not in specs:
                     raise ValueError(
                         f"line {row_line}, column {spec_label!r}: no specification for {spec_key!r}. "
                         "Add a matching row to the specification CSV or correct the key."
                     )
                 if week:
                     key = (week, *key)
-                value = _decimal_value(row[value_column], row_line, header[value_column])
                 low, high = specs[spec_key]
                 count += 1
                 if with_recheck and (value < low or value > high):
@@ -545,9 +661,18 @@ def _write_raw_report(
                     if key not in groups:
                         groups[key] = specs[spec_key], []
                     groups[key][1].append(value)
+    if skipped:
+        noun = (
+            "reading with a blank or non-numeric value"
+            if skipped == 1
+            else ("readings with blank or non-numeric values")
+        )
+        notes.append(f"Skipped {skipped} {noun}.")
     if count == 0:
         line, column = first_header
         names = ", ".join(str(path) for path in readings)
+        if skipped:
+            raise ValueError(f"{names}: no usable readings. {notes[-1]}")
         if args.week is not None:
             raise ValueError(
                 f"{names}: line {line}, column {column!r}: no readings in {args.week}. "
@@ -557,9 +682,9 @@ def _write_raw_report(
             f"{names}: line {line}, column {column!r}: add at least one measurement row."
         )
     unit = args.unit.strip()
-    sources = (tuple(path.name for path in readings), args.specs.name)
+    sources = (tuple(path.name for path in readings), None if inline else args.specs.name)
     if args.recheck:
-        return write_recheck(
+        conclusion = write_recheck(
             output,
             recheck_header,
             rechecks,
@@ -567,7 +692,9 @@ def _write_raw_report(
             unit=unit,
             week=args.week,
             source_files=sources,
+            notes=notes,
         )
+        return "\n".join((conclusion, *notes))
     statuses, spc_warnings = (
         _read_spc(args.spc_status, args.group_by, args.week, groups)
         if args.spc_status is not None
@@ -587,16 +714,19 @@ def _write_raw_report(
         output,
         summary_keys,
         reports,
-        source_files=sources if args.date_column is not None or len(readings) > 1 else None,
+        source_files=sources
+        if inline or args.date_column is not None or len(readings) > 1
+        else None,
         spc_file=args.spc_status.name if args.spc_status is not None else None,
         spc_warnings=spc_warnings,
         reading=reading if with_stability else None,
         recheck=(recheck_header, rechecks, count) if args.handoff else None,
         recheck_output=args.recheck_output,
+        notes=notes,
     )
     for warning in spc_warnings:
         warn(f"{args.spc_status}: {warning}")
-    return conclusion
+    return "\n".join((conclusion, *notes))
 
 
 def _scored_row(key: tuple[str, ...], fields: dict[str, str], line: int) -> ReportRow:
@@ -713,22 +843,22 @@ def _measurement_command(args: argparse.Namespace) -> int:
             raise ValueError("Use --spc-status with a group summary or --handoff.")
         raw_options = {
             "group-by": args.group_by,
-            "spec-key": args.spec_key,
             "value-column": args.value_column,
             "unit": args.unit,
         }
         output = args.output
         suffix = output.suffix.casefold() if output is not None else ""
-        if args.specs is None and (
-            any(raw_options.values())
+        raw = (
+            args.specs is not None
+            or any(raw_options.values())
+            or args.spec_key is not None
             or args.date_column is not None
             or args.week is not None
             or args.recheck
             or args.readings
             or args.spc_status is not None
             or args.handoff
-        ):
-            raise ValueError("Use --specs to score raw measurements.")
+        )
         if args.date_column is None and (args.week is not None or args.recheck):
             flag = "--recheck" if args.recheck else "--week"
             raise ValueError(f"Use --date-column with {flag}.")
@@ -772,33 +902,41 @@ def _measurement_command(args: argparse.Namespace) -> int:
                     f"{recheck_output}: choose a recheck CSV different from the input files "
                     "and the Markdown output."
                 )
-        if args.specs is None:
+        if not raw:
             if suffix != ".md" or args.lower_column or args.upper_column:
                 raise ValueError(
-                    "Use --specs for raw scoring, or --output with .md for a scored CSV."
+                    "Use --group-by and --value-column for raw scoring, "
+                    "or --output with .md for a scored CSV."
                 )
             keys, rows = _scored_report(args.csv_file)
             conclusion = write_report(output, keys, rows)
         else:
+            if args.specs is not None:
+                raw_options["spec-key"] = args.spec_key
             for flag, value in raw_options.items():
                 if not value or (isinstance(value, str) and not value.strip()):
-                    if flag == "unit":
+                    if flag == "unit" and args.specs is not None:
                         raise ValueError(
                             "--specs requires --unit. Add the unit shared by the readings in "
                             f"{args.csv_file} and limits in {args.specs}, for example --unit mm."
                         )
-                    raise ValueError(f"Use --{flag} with --specs.")
+                    scope = "with --specs" if args.specs is not None else "for raw measurements"
+                    raise ValueError(f"Use --{flag} {scope}.")
+            spec_keys = args.spec_key or args.group_by
             group_columns = {name.strip().casefold() for name in args.group_by}
-            if any(name.strip().casefold() not in group_columns for name in args.spec_key):
+            if any(name.strip().casefold() not in group_columns for name in spec_keys):
                 raise ValueError("Include every --spec-key header in --group-by.")
-            lower = args.lower_column or ["lower"]
-            upper = args.upper_column or ["upper"]
+            if len({name.strip().casefold() for name in spec_keys}) != len(spec_keys):
+                raise ValueError("Select distinct headers for --spec-key.")
+            lower = args.lower_column or []
+            upper = args.upper_column or []
             for name, options in (("lower", lower), ("upper", upper)):
                 if len({option.strip().casefold() for option in options}) > 1:
                     raise ValueError(f"Choose one header for --{name}-column.")
             if len(readings) > 1:
                 _warn_identical_readings(readings, warn)
-            conclusion = _write_raw_report(args, readings, lower[0], upper[0], output, warn)
+            overrides = (lower[0] if lower else None, upper[0] if upper else None)
+            conclusion = _write_raw_report(args, readings, spec_keys, overrides, output, warn)
     except (OSError, ValueError) as exc:
         for warning in handoff_warnings:
             print(warning, file=sys.stderr)
@@ -822,7 +960,8 @@ def main() -> int:
         prog="gaussian-window",
         description=(
             "Write a scored CSV to standard output. Use --quality, a column mapping or "
-            "--prefix to show yield and tail PPM. Use --specs to score raw measurements."
+            "--prefix to show yield and tail PPM. Raw measurement reports can use inline limits "
+            "or a separate --specs CSV."
         ),
         epilog="To save the results, run gaussian-window input.csv > scored.csv",
     )
@@ -832,7 +971,7 @@ def main() -> int:
         help=(
             "CSV with lower and upper limits, plus the process mean (loc) "
             "and standard deviation (scale) estimated before screening, "
-            "or a raw measurement CSV with --specs"
+            "or a raw measurement CSV with inline limits or --specs"
         ),
     )
     parser.add_argument("--quality", action="store_true", help="append yield and tail PPM columns")
@@ -856,7 +995,7 @@ def main() -> int:
         ),
     )
     parser.add_argument(
-        "--specs", type=Path, metavar="CSV", help="specification table for raw data"
+        "--specs", type=Path, metavar="CSV", help="separate specification table for raw data"
     )
     parser.add_argument(
         "--readings",
@@ -878,7 +1017,10 @@ def main() -> int:
         "--group-by", nargs="+", metavar="HEADER", help="measurement headers that identify a group"
     )
     parser.add_argument(
-        "--spec-key", nargs="+", metavar="HEADER", help="group headers that match the spec table"
+        "--spec-key",
+        nargs="+",
+        metavar="HEADER",
+        help="group headers that identify a specification (defaults to --group-by for inline limits)",
     )
     parser.add_argument("--value-column", metavar="HEADER", help="header for the measured values")
     parser.add_argument("--date-column", metavar="HEADER", help="group the dates by ISO week")
@@ -908,7 +1050,11 @@ def main() -> int:
         help="one or more identifiers for --recheck or --handoff (default: Shift WorkOrder SerialNo)",
     )
     parser.add_argument(
-        "--unit", help="measurement unit shared by the values and limits (required with --specs)"
+        "--unit",
+        help=(
+            "measurement unit shared by the values and limits (required with --specs). "
+            "Also required for inline limits."
+        ),
     )
     parser.add_argument(
         "--output", type=Path, metavar="FILE", help="write the measurement report to .csv or .md"
