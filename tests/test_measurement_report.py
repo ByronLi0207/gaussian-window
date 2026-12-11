@@ -623,13 +623,25 @@ def test_recheck_markdown_keeps_week_keys_without_a_week_filter(tmp_path, rechec
     ]
 
 
+@pytest.mark.parametrize("linked_directory", ["none", "report", "recheck"])
 def test_handoff_shows_recheck_csv_path_relative_to_markdown(
-    tmp_path, recheck_exports, monkeypatch
+    tmp_path, recheck_exports, monkeypatch, linked_directory
 ):
-    output = tmp_path / "reports" / "handoff.md"
-    companion = tmp_path / "recheck_lists" / "r.CSV"
-    output.parent.mkdir()
+    output = tmp_path / "exports" / "reports" / "handoff.md"
+    companion = tmp_path / "exports" / "recheck_lists" / "r.CSV"
+    output.parent.mkdir(parents=True)
     companion.parent.mkdir()
+    if linked_directory != "none":
+        alias = tmp_path / "alias"
+        target = output if linked_directory == "report" else companion
+        try:
+            alias.symlink_to(target.parent, target_is_directory=True)
+        except (NotImplementedError, OSError) as error:
+            pytest.skip(f"Directory symlinks are unavailable: {error}")
+        if linked_directory == "report":
+            output = alias / output.name
+        else:
+            companion = alias / companion.name
     monkeypatch.chdir(tmp_path)
     result = run_report(
         *recheck_exports,
@@ -651,6 +663,7 @@ def test_handoff_shows_recheck_csv_path_relative_to_markdown(
     )
     relative_path = Path(html.unescape(reference.removeprefix(prefix).removesuffix(".")))
     assert relative_path == Path("..", "recheck_lists", "r.CSV")
+    assert (output.parent.resolve() / relative_path).samefile(companion)
 
 
 def test_ranking_only_models_readings_in_requested_iso_week(tmp_path, recheck_exports):

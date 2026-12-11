@@ -420,11 +420,13 @@ def write_report(
                 if recheck_output is None:
                     _write_table(destination, header[1:], (row[1:] for row in readings))
                 else:
+                    # Publishing replaces the file entry, even if it is a symlink.
+                    recheck_destination = recheck_output.parent.resolve() / recheck_output.name
                     try:
-                        recheck_path = Path(relpath(recheck_output, output.parent))
+                        recheck_path = Path(relpath(recheck_destination, output.parent.resolve()))
                     except ValueError:
                         # Windows cannot form a relative path across drives.
-                        recheck_path = recheck_output.absolute()
+                        recheck_path = recheck_destination
                     reference = recheck_path.as_posix().translate(_MARKDOWN_ESCAPES)
                     destination.write(f"Recheck list: {reference}.\n")
                     _write_recheck_csv(companions[0], header, readings, rows[0].unit)
