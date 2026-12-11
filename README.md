@@ -34,6 +34,12 @@ git clone https://github.com/ByronLi0207/gaussian-window.git
 cd gaussian-window
 ```
 
+If you have [uv](https://docs.astral.sh/uv/), you can run the command without a separate install. uv picks a suitable Python.
+
+```sh
+uvx --from git+https://github.com/ByronLi0207/gaussian-window gaussian-window --help
+```
+
 ## More commands
 
 After [installation](#install), run these examples from the root of the cloned repository.
