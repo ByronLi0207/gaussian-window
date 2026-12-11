@@ -1,0 +1,26 @@
+Arrival Date/Time,CTAS Level,Arrival Shift,PIA Wait (min),Visit Status
+2026-11-29T23:42:00-08:00,3,Night,300,Assessed
+2026-11-30T10:20:00-08:00,3,Day,28,Assessed
+2026-11-30T22:09:00-08:00,3,Night,45,Assessed
+2026-12-01T01:04:00-08:00,3,Night,180,Assessed
+2026-12-01T09:10:00-08:00,3,Day,66,Assessed
+2026-12-01T11:15:00-08:00,3,Day,120,Assessed
+2026-12-01T20:15:00-08:00,3,Night,64,Assessed
+2026-12-02T04:40:00-08:00,3,Night,98,Assessed
+2026-12-02T10:22:00-08:00,3,Day,35,Assessed
+2026-12-02T16:35:00-08:00,3,Day,95,Assessed
+2026-12-02T22:55:00-08:00,3,Night,125,Assessed
+2026-12-03T02:10:00-08:00,3,Night,,Left before assessment
+2026-12-03T09:05:00-08:00,3,Day,72,Assessed
+2026-12-03T13:15:00-08:00,3,Day,45,Assessed
+2026-12-03T22:19:00-08:00,3,Night,77,Assessed
+2026-12-04T02:13:00-08:00,3,Night,150,Assessed
+2026-12-04T13:05:00-08:00,3,Day,155,Assessed
+2026-12-04T17:30:00-08:00,3,Day,48,Assessed
+2026-12-05T03:29:00-08:00,3,Night,115,Assessed
+2026-12-05T12:08:00-08:00,3,Day,60,Assessed
+2026-12-05T22:53:00-08:00,3,Night,87,Assessed
+2026-12-06T01:12:00-08:00,3,Night,120,Assessed
+2026-12-06T13:45:00-08:00,3,Day,84,Assessed
+2026-12-06T23:44:00-08:00,3,Night,260,Assessed
+2026-12-07T00:05:00-08:00,3,Night,370,Assessed

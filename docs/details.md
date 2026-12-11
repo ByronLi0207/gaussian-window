@@ -178,6 +178,23 @@ Skipped 2 readings with blank or non-numeric values.
 Wrote cmm-week.md
 ```
 
+#### Report observed waits against one threshold
+
+Use `--observed-above LIMIT` to report P50, P90, and the count and percentage of usable readings strictly above a single threshold in the same unit as the readings. Each percentile uses nearest rank, the reading at rank `ceil(p * n)` in ascending order for fraction `p` and sample size `n`.
+
+Run the [synthetic emergency department export](../examples/ed-waits.csv) with precomputed minutes to physician initial assessment and a local 120-minute threshold.
+
+```sh
+gaussian-window examples/ed-waits.csv --group-by 'CTAS Level' 'Arrival Shift' \
+  --value-column 'PIA Wait (min)' --date-column 'Arrival Date/Time' \
+  --week 2026-W49 --unit min --observed-above 120 --output ed-week.md
+```
+
+| Week | CTAS Level | Arrival Shift | Unit | Threshold | Sample count | P50 | P90 | Above threshold | Above threshold (%) |
+| --- | --- | --- | --- | --- | --- | --- | --- | --- | --- |
+| 2026-W49 | 3 | Day | min | 120 | 11 | 66 | 120 | 1 | 9.09 |
+| 2026-W49 | 3 | Night | min | 120 | 11 | 115 | 180 | 4 | 36.36 |
+
 #### List readings for recheck
 
 Give the shift lead the readings that fall outside the drawing limits. This synthetic export contains 600 shaft diameter readings in mm from three lathes and two shifts over two weeks. Part B-180 changes drawing revision between weeks. [Synthetic gage export](../examples/gage-rolling.csv) and [synthetic drawing limits](../examples/gage-rolling-specs.csv).

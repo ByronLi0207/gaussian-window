@@ -82,6 +82,75 @@ def read_report(path):
         return rows.fieldnames, list(rows)
 
 
+@pytest.mark.parametrize("extension", ["csv", "md"])
+def test_weekly_observed_report_uses_waits_and_one_upper_threshold(tmp_path, extension):
+    raw = tmp_path / "ed-waits.csv"
+    raw.write_text(
+        "Arrival Date/Time,Arrival Shift,Wait,PIA Wait (min)\n"
+        "2026-11-29T23:59:00-08:00,Night,999,470\n"
+        "2026-11-30T00:01:00-08:00,Night,999,120\n"
+        "2026-12-01T21:00:00-08:00,Night,999,240\n"
+        "2026-12-02T05:00:00-08:00,Night,999,30\n"
+        "2026-12-03T05:00:00-08:00,Night,999,60\n"
+        "2026-12-04T00:00:00-08:00,Night,999,\n"
+        "2026-12-04T10:00:00-08:00,Day,999,35\n",
+        encoding="utf-8",
+    )
+    output = tmp_path / f"ed-week.{extension}"
+    result = run_cli(
+        raw,
+        "--observed-above",
+        "120",
+        "--group-by",
+        "Arrival Shift",
+        "--value-column",
+        "PIA Wait (min)",
+        "--date-column",
+        "Arrival Date/Time",
+        "--week",
+        "2026-W49",
+        "--unit",
+        "min",
+        "--output",
+        output,
+    )
+
+    assert result.returncode == 0, result.stderr
+    assert "Skipped 1 reading with a blank or non-numeric value." in result.stdout.splitlines()
+    if extension == "csv":
+        headers, [day, night] = read_report(output)
+        assert headers == [
+            "Week",
+            "Arrival Shift",
+            "Unit",
+            "Threshold",
+            "Sample count",
+            "P50",
+            "P90",
+            "Above threshold",
+            "Above threshold (%)",
+        ]
+        assert list(day.values()) == ["2026-W49", "Day", "min", "120", "1", "35", "35", "0", "0.00"]
+        assert list(night.values()) == [
+            "2026-W49",
+            "Night",
+            "min",
+            "120",
+            "4",
+            "60",
+            "240",
+            "1",
+            "25.00",
+        ]
+    else:
+        report = output.read_text(encoding="utf-8")
+        assert report.startswith("Readings from ed-waits.csv.\n")
+        assert "Percentiles use nearest rank." in report
+        assert "Skipped 1 reading with a blank or non-numeric value." in report
+        assert "| 2026-W49 | Night | min | 120 | 4 | 60 | 240 | 1 | 25.00 |" in report
+        assert "PPM" not in report and "Ppk" not in report
+
+
 @pytest.mark.parametrize("spec_source", ["inline", "separate"])
 def test_measurement_reads_nominal_and_tolerances(tmp_path, spec_source):
     raw = tmp_path / "cmm-export.csv"

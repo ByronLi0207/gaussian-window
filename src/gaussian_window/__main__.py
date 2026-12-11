@@ -22,6 +22,7 @@ from ._inspection import _StandardizedEndpointError, inspection_moments, inspect
 from ._measurement_report import (
     CSV_FIELDS,
     HANDOFF_HEADERS,
+    OBSERVED_HEADERS,
     PPM_FIELDS,
     PREDICTION_FIELDS,
     RECHECK_FIELDS,
@@ -34,6 +35,7 @@ from ._measurement_report import (
     ReportRow,
     is_iso_week,
     summarize_group,
+    write_observed_report,
     write_recheck,
     write_report,
 )
@@ -375,6 +377,15 @@ def _iso_week(value: str) -> str:
     )
 
 
+def _observed_limit(value: str) -> Decimal:
+    try:
+        return _decimal_value(value, 1, "--observed-above")
+    except ValueError:
+        raise argparse.ArgumentTypeError(
+            "enter a finite numeric threshold in the same unit as the readings."
+        ) from None
+
+
 def _limit_columns(
     header: list[str], line: int, overrides: tuple[str | None, str | None]
 ) -> list[str]:
@@ -602,9 +613,11 @@ def _write_raw_report(
     warn: Callable[[str], None],
 ) -> str:
     notes: list[str] = []
-    inline = args.specs is None
-    specs = {} if inline else _read_specs(args.specs, spec_keys, overrides, notes)
+    threshold: Decimal | None = args.observed_above
+    inline = args.specs is None and threshold is None
+    specs = _read_specs(args.specs, spec_keys, overrides, notes) if args.specs is not None else {}
     groups: dict[tuple[str, ...], tuple[tuple[Decimal, Decimal], list[Decimal]]] = {}
+    observed_groups: dict[tuple[str, ...], list[Decimal]] = defaultdict(list)
     rechecks: list[tuple[object, ...]] = []
     count = 0
     skipped = 0
@@ -636,7 +649,9 @@ def _write_raw_report(
                     date_column if args.week and date_column is not None else value_column
                 )
                 first_header = (line, header[empty_column])
-            reserved = REPORT_HEADERS if date_column is None else REPORT_HEADERS | {"week"}
+            reserved = REPORT_HEADERS if threshold is None else OBSERVED_HEADERS
+            if date_column is not None:
+                reserved = reserved | {"week"}
             if with_stability:
                 reserved = reserved | {STABILITY.casefold()}
             if args.handoff:
@@ -676,6 +691,12 @@ def _write_raw_report(
                 if args.week is None and date_column is not None:
                     week = _week(timestamp, row_line, header[date_column])
                 key = _group_key(row, row_line, header, key_columns)
+                if week:
+                    key = (week, *key)
+                count += 1
+                if threshold is not None:
+                    observed_groups[key].append(value)
+                    continue
                 spec_key = tuple(row[index] for index in spec_columns)
                 if inline:
                     limits = _spec_limits(row, row_line, header, limit_columns)
@@ -690,10 +711,7 @@ def _write_raw_report(
                         f"line {row_line}, column {spec_label!r}: no specification for {spec_key!r}. "
                         "Add a matching row to the specification CSV or correct the key."
                     )
-                if week:
-                    key = (week, *key)
                 low, high = specs[spec_key]
-                count += 1
                 if with_recheck and (value < low or value > high):
                     trace = _group_key(row, row_line, header, trace_columns)
                     side = "Below" if value < low else "Above"
@@ -724,7 +742,15 @@ def _write_raw_report(
             f"{names}: line {line}, column {column!r}: add at least one measurement row."
         )
     unit = args.unit.strip()
-    sources = (tuple(path.name for path in readings), None if inline else args.specs.name)
+    sources = (
+        tuple(path.name for path in readings),
+        args.specs.name if args.specs is not None else None,
+    )
+    if threshold is not None:
+        write_observed_report(
+            output, summary_keys, observed_groups, unit, threshold, sources[0], notes
+        )
+        return "\n".join((f"Usable readings in report: {count}.", *notes))
     if args.recheck:
         conclusion = write_recheck(
             output,
@@ -869,6 +895,19 @@ def _measurement_command(args: argparse.Namespace) -> int:
             print(line, file=sys.stderr)
 
     try:
+        if args.observed_above is not None:
+            for option in (
+                "specs",
+                "spec_key",
+                "lower_column",
+                "upper_column",
+                "spc_status",
+                "recheck",
+                "handoff",
+            ):
+                if getattr(args, option):
+                    flag = "--" + option.replace("_", "-")
+                    raise ValueError(f"Use --observed-above without {flag}.")
         recheck_output = args.recheck_output
         if recheck_output is not None:
             if not args.handoff:
@@ -892,6 +931,7 @@ def _measurement_command(args: argparse.Namespace) -> int:
         suffix = output.suffix.casefold() if output is not None else ""
         raw = (
             args.specs is not None
+            or args.observed_above is not None
             or any(raw_options.values())
             or args.spec_key is not None
             or args.date_column is not None
@@ -964,7 +1004,7 @@ def _measurement_command(args: argparse.Namespace) -> int:
                         )
                     scope = "with --specs" if args.specs is not None else "for raw measurements"
                     raise ValueError(f"Use --{flag} {scope}.")
-            spec_keys = args.spec_key or args.group_by
+            spec_keys = (args.spec_key or args.group_by) if args.observed_above is None else []
             group_columns = {name.strip().casefold() for name in args.group_by}
             if any(name.strip().casefold() not in group_columns for name in spec_keys):
                 raise ValueError("Include every --spec-key header in --group-by.")
@@ -1003,7 +1043,8 @@ def main() -> int:
         description=(
             "Write a scored CSV to standard output. Use --quality, a column mapping or "
             "--prefix to show yield and tail PPM. Raw measurement reports can use inline limits "
-            "or a separate --specs CSV."
+            "or a separate --specs CSV. Use --observed-above for empirical percentiles and "
+            "counts above a single threshold."
         ),
         epilog="To save the results, run gaussian-window input.csv > scored.csv",
     )
@@ -1013,7 +1054,7 @@ def main() -> int:
         help=(
             "CSV with lower and upper limits, plus the process mean (loc) "
             "and standard deviation (scale) estimated before screening, "
-            "or a raw measurement CSV with inline limits or --specs"
+            "or a raw measurement CSV"
         ),
     )
     parser.add_argument("--quality", action="store_true", help="append yield and tail PPM columns")
@@ -1070,6 +1111,12 @@ def main() -> int:
         "--week", type=_iso_week, metavar="YYYY-Www", help="include only this ISO week"
     )
     parser.add_argument(
+        "--observed-above",
+        type=_observed_limit,
+        metavar="LIMIT",
+        help="report P50, P90, and the observed share above LIMIT by group",
+    )
+    parser.add_argument(
         "--recheck",
         action="store_true",
         help="list out-of-spec readings for recheck instead of ranking groups",
@@ -1095,7 +1142,7 @@ def main() -> int:
         "--unit",
         help=(
             "measurement unit shared by the values and limits (required with --specs). "
-            "Also required for inline limits."
+            "Also required for inline limits and --observed-above."
         ),
     )
     parser.add_argument(
@@ -1114,6 +1161,7 @@ def main() -> int:
                 "value_column",
                 "date_column",
                 "week",
+                "observed_above",
                 "trace_columns",
                 "unit",
                 "output",

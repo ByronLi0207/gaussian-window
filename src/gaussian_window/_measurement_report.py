@@ -1,8 +1,9 @@
-"""Write ranked inspection reports and out-of-spec recheck lists."""
+"""Write reports from inspection and other measurement exports."""
 
 import csv
 import re
-from collections.abc import Iterator, Sequence
+from bisect import bisect_right
+from collections.abc import Iterator, Mapping, Sequence
 from contextlib import ExitStack, contextmanager
 from dataclasses import dataclass
 from datetime import date
@@ -49,6 +50,16 @@ HANDOFF_HEADERS = frozenset(name.casefold() for name in (_HANDOFF_OBSERVED, _HAN
 TRACE_KEYS = ("Shift", "WorkOrder", "SerialNo")
 RECHECK_FIELDS = ("Timestamp", "Reading", "Lower limit", "Upper limit", "Outside limit")
 RECHECK_HEADERS = frozenset(name.casefold() for name in ("Week", *RECHECK_FIELDS, "Unit"))
+_OBSERVED_FIELDS = (
+    "Unit",
+    "Threshold",
+    "Sample count",
+    "P50",
+    "P90",
+    "Above threshold",
+    "Above threshold (%)",
+)
+OBSERVED_HEADERS = frozenset(name.casefold() for name in _OBSERVED_FIELDS)
 _MARKDOWN_ESCAPES = str.maketrans(
     {character: f"&#{ord(character)};" for character in "&<>\\|`*_[]"} | {"\n": " ", "\r": " "}
 )
@@ -189,11 +200,14 @@ def _write_table(
     destination.writelines(_markdown_row(row) for row in rows)
 
 
-def _source_note(source_files: tuple[tuple[str, ...], str | None]) -> str:
+def _source_note(
+    source_files: tuple[tuple[str, ...], str | None], *, inline_limits: bool = True
+) -> str:
     readings, specs = source_files
     names = ", ".join(name.translate(_MARKDOWN_ESCAPES) for name in readings)
     if specs is None:
-        return f"Readings and limits from {names}.\n"
+        label = "Readings and limits" if inline_limits else "Readings"
+        return f"{label} from {names}.\n"
     return f"Readings from {names}. Limits from {specs.translate(_MARKDOWN_ESCAPES)}.\n"
 
 
@@ -400,6 +414,51 @@ def write_recheck(
         else:
             _write_recheck_csv(destination, header, rows, unit)
     return conclusion
+
+
+def write_observed_report(
+    output: Path,
+    keys: tuple[str, ...],
+    groups: Mapping[tuple[str, ...], list[Decimal]],
+    unit: str,
+    threshold: Decimal,
+    reading_files: tuple[str, ...],
+    notes: Sequence[str],
+) -> None:
+    def rows() -> Iterator[tuple[object, ...]]:
+        for key, values in sorted(groups.items()):
+            ordered = sorted(values)
+            count = len(ordered)
+            # The zero-based nearest-rank index is ceil(p * count / 100) - 1.
+            p50, p90 = (ordered[(p * count - 1) // 100] for p in (50, 90))
+            above = count - bisect_right(ordered, threshold)
+            yield (
+                *key,
+                unit,
+                threshold,
+                count,
+                p50,
+                p90,
+                above,
+                f"{Decimal(above * 100) / count:.2f}",
+            )
+
+    header = (*keys, *_OBSERVED_FIELDS)
+    with _report_destinations(output) as (destination,):
+        if output.suffix.casefold() == ".md":
+            destination.write(_source_note((reading_files, None), inline_limits=False))
+            destination.write(
+                "Percentiles use nearest rank. The percentage is the share of usable readings "
+                "strictly above the threshold.\n"
+            )
+            for note in notes:
+                destination.write(note.translate(_MARKDOWN_ESCAPES) + "\n")
+            destination.write("\n")
+            _write_table(destination, header, rows())
+        else:
+            writer = csv.writer(destination)
+            writer.writerow(header)
+            writer.writerows(rows())
 
 
 def write_report(
