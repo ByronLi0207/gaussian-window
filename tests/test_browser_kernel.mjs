@@ -94,3 +94,13 @@ test("the browser directs users who enter wide windows to the CSV command", () =
   assert.match(besideError[1], /#score-inspection-limits-from-a-csv/);
   assert.match(besideError[1], /gaussian-window input\.csv &gt; scored\.csv/);
 });
+
+test("the browser calculator links to the CSV quality report before the form", () => {
+  const page = readFileSync(new URL("../docs/index.html", import.meta.url), "utf8");
+  const introduction = page.match(/id="calculator"[^>]*>([\s\S]*?)<form/);
+  assert.ok(introduction, "Expected an introduction before the calculator form");
+  assert.match(
+    introduction[1],
+    /<a href="[^"]+#score-inspection-limits-from-a-csv">CSV quality report<\/a>/,
+  );
+});

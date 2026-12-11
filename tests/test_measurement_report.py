@@ -453,6 +453,35 @@ def test_measurement_reports_incomplete_input(tmp_path, exports, contents, colum
     assert not output.exists()
 
 
+def test_measurement_report_explains_required_unit(tmp_path, exports):
+    raw, specs = exports
+    output = tmp_path / "report.csv"
+    result = run_cli(
+        raw,
+        "--specs",
+        specs,
+        "--group-by",
+        "Machine",
+        "PartNo",
+        "SpecRev",
+        "--spec-key",
+        "PartNo",
+        "SpecRev",
+        "--value-column",
+        "OD_mm",
+        "--output",
+        output,
+    )
+
+    assert result.returncode == 2 and not result.stdout
+    assert not output.exists()
+    assert "--specs requires --unit" in result.stderr
+    assert raw.name in result.stderr and specs.name in result.stderr
+    assert "--unit mm" in result.stderr
+    help_text = " ".join(run_cli("--help").stdout.split())
+    assert "measurement unit shared by the values and limits (required with --specs)" in help_text
+
+
 @pytest.mark.parametrize(
     ("options", "output_name", "diagnostic"),
     [

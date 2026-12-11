@@ -589,6 +589,11 @@ def _measurement_command(args: argparse.Namespace) -> int:
         else:
             for flag, value in raw_options.items():
                 if not value or (isinstance(value, str) and not value.strip()):
+                    if flag == "unit":
+                        raise ValueError(
+                            "--specs requires --unit. Add the unit shared by the readings in "
+                            f"{args.csv_file} and limits in {args.specs}, for example --unit mm."
+                        )
                     raise ValueError(f"Use --{flag} with --specs.")
             group_columns = {name.strip().casefold() for name in args.group_by}
             if any(name.strip().casefold() not in group_columns for name in args.spec_key):
@@ -674,7 +679,9 @@ def main() -> int:
         metavar=("SHIFT", "WORK_ORDER", "SERIAL"),
         help="input headers for --recheck (default: Shift WorkOrder SerialNo)",
     )
-    parser.add_argument("--unit", help="measurement unit shared by the values and limits")
+    parser.add_argument(
+        "--unit", help="measurement unit shared by the values and limits (required with --specs)"
+    )
     parser.add_argument(
         "--output", type=Path, metavar="FILE", help="write the measurement report to .csv or .md"
     )

@@ -1,6 +1,7 @@
 import csv
 import io
 import math
+import shlex
 import subprocess
 import sys
 from pathlib import Path
@@ -14,6 +15,21 @@ def run_csv(path: Path, *options: str) -> subprocess.CompletedProcess[bytes]:
         capture_output=True,
         check=False,
     )
+
+
+def test_readme_save_example_writes_quality_columns():
+    repo = Path(__file__).resolve().parents[1]
+    readme = (repo / "README.md").read_text(encoding="utf-8")
+    row = next(line for line in readme.splitlines() if line.startswith("| [Save a scored CSV]"))
+    command = row.split("`")[1].partition(" > ")[0]
+    name, path, *options = shlex.split(command)
+    assert name == "gaussian-window"
+
+    result = run_csv(repo / path, *options)
+
+    assert result.returncode == 0, result.stderr.decode("utf-8")
+    header = next(csv.reader(io.StringIO(result.stdout.decode("utf-8"), newline="")))
+    assert header[-3:] == ["yield_pct", "below_ppm", "above_ppm"]
 
 
 def test_csv_help_explains_standard_output_and_prefixed_results():

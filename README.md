@@ -4,6 +4,8 @@ Estimate what share of parts from a normal process meets inspection limits and h
 
 [Open the calculator](https://byronli0207.github.io/gaussian-window/).
 
+The browser calculator shows the mean and variance within a narrow standard-normal interval. To estimate yield from specification limits, a process mean and a standard deviation, [score a CSV](#score-inspection-limits-from-a-csv).
+
 ## Score inspection limits from a CSV
 
 After [installation](#install), run this command from the checkout to score the [example CSV](examples/inspection-windows.csv).
@@ -20,6 +22,8 @@ SH-19,"1,249.70",inf,"1,250.00",0.125,99.18024640753957,8197.535924604279,0.0
 ```
 
 The output keeps the input columns and appends the estimated percent within spec and the estimated parts per million below and above spec.
+
+SH-18 illustrates very low yield. Its 0.005 mm tolerance band is much narrower than the 0.125 mm process standard deviation and lies above the process mean.
 
 ## Install
 
@@ -49,16 +53,16 @@ After [installation](#install), run these examples from the root of the cloned r
 | Task | Command |
 | --- | --- |
 | [Add moments to a quality report](docs/details.md#add-conditional-moments) | `gaussian-window examples/inspection-windows.csv --details` |
-| [Save a scored CSV](docs/details.md#save-a-scored-csv) | `gaussian-window examples/inspection-windows.csv > scored.csv` |
+| [Save a scored CSV](docs/details.md#save-a-scored-csv) | `gaussian-window examples/inspection-windows.csv --quality > scored.csv` |
 | [Rank machine groups from gage readings](docs/details.md#report-raw-gage-readings) | `gaussian-window examples/gage-export.csv --specs examples/shaft-specs.csv --group-by Machine PartNo SpecRev --spec-key PartNo SpecRev --value-column OD_mm --date-column MeasuredAt --unit mm --lower-column LSL_mm --upper-column USL_mm --output shaft-week.csv` |
 | [Estimate wafer yield from real data](docs/case-furnace.md#estimate-yield) | `gaussian-window examples/furnace-input.csv --quality` |
-| [Open the calculator on macOS](docs/details.md#use-the-browser-calculator) | `open docs/index.html` |
+| [Calculate narrow-window moments on macOS](docs/details.md#use-the-browser-calculator) | `open docs/index.html` |
 
 After ranking the gage groups, [list individual readings for recheck](docs/details.md#list-readings-for-recheck) or [use your export's trace headers](docs/details.md#recheck-with-your-export-headers).
 
-See the [usage guide](docs/details.md) for full commands and example outputs.
+See the [inspection workflows](docs/details.md#inspection-workflows) for full commands and example outputs.
 
-The guide also covers [CSV input and assumptions](docs/details.md#prepare-a-csv), [numerical limits](docs/details.md#limitations) and [validation](docs/details.md#validation). The derivation is in the [technical note](paper/technical-note.md).
+The [numerical methods and validation guide](docs/details.md#numerical-methods-and-validation) covers the browser calculator, Python API and accuracy checks. The derivation is in the [technical note](paper/technical-note.md).
 
 ## Tests
 

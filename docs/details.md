@@ -1,10 +1,13 @@
-# Gaussian Window: details
+# Inspection workflows and numerical methods
 
-How to score inspection limits from a CSV, use the browser and Python examples, and reproduce the validation runs.
+- Estimate yield, rank groups of gage readings, or list readings for recheck. [Inspection workflows](#inspection-workflows)
+- Compute moments for narrow normal intervals, use the Python API, or reproduce the accuracy checks. [Numerical methods and validation](#numerical-methods-and-validation)
 
-Install the package and run these examples from the root of the cloned repository. [Installation](../README.md#install) · [Wafer thickness case](case-furnace.md#estimate-yield)
+## Inspection workflows
 
-## Prepare a CSV
+Install the package and run these examples from the root of the cloned repository. [Installation](../README.md#install) [Wafer thickness case](case-furnace.md#estimate-yield)
+
+### Prepare a CSV
 
 Supply four columns in measurement units. `lower` and `upper` are the specification limits. `loc` and `scale` are the process mean and positive standard deviation. Estimate them from representative measurements taken before screening. Check that the process is stable and the normal model fits those measurements. Estimates from accepted parts alone can misstate yield. [NIST process capability handbook](https://www.itl.nist.gov/div898/handbook/pmc/section1/pmc16.htm)
 
@@ -14,39 +17,31 @@ Use UTF-8. A BOM, CRLF and blank lines are accepted. Use a period as the decimal
 
 Each row needs all four numeric values. On invalid input the command exits with status 2 and writes no CSV. Row errors identify the file, line and column.
 
-For extreme inputs, binary64 rounding can yield a variance of zero or a log mass of `-inf`.
+### Get a quality report
 
-## Save a scored CSV
+Use `--quality` to keep the source columns and append `yield_pct` for estimated percent within spec, then `below_ppm` and `above_ppm` for estimated parts per million beyond each limit. Use the [column options](#map-your-csv-headers) if your export uses different headers.
+
+#### Save a scored CSV
 
 Run from the checkout to score the [example CSV](../examples/inspection-windows.csv). The command accepts narrow, wide and one-sided windows. Use `-inf` for an open lower bound and `inf` for an open upper bound.
 
 ```sh
-gaussian-window examples/inspection-windows.csv > scored.csv
+gaussian-window examples/inspection-windows.csv --quality > scored.csv
 cat scored.csv
 ```
 
 ```csv
-lot,Lower,Upper,Loc,Scale,mean,variance,log_mass
-SH-17,"1,249.50","1,250.50","1,250.00",0.125,1250.0,0.015608270162069907,-6.334448988607816e-05
-SH-18,"1,250.390","1,250.395","1,250.00",0.125,1250.39244768321,2.0815802358421605e-06,-9.067023837751126
-SH-19,"1,249.70",inf,"1,250.00",0.125,1250.0028224534503,0.014770297721396451,-0.008231320482321551
+lot,Lower,Upper,Loc,Scale,yield_pct,below_ppm,above_ppm
+SH-17,"1,249.50","1,250.50","1,250.00",0.125,99.99366575163337,31.671241833119957,31.671241833119957
+SH-18,"1,250.390","1,250.395","1,250.00",0.125,0.011540950544391576,999095.7448001802,788.8456943759683
+SH-19,"1,249.70",inf,"1,250.00",0.125,99.18024640753957,8197.535924604279,0.0
 ```
 
-The output keeps the input columns and appends `mean` and `variance` for parts within the limits, in measurement units and squared units respectively. `log_mass` is the natural log of the probability that a part meets the limits. For SH-18, `100 * exp(log_mass)` gives about 0.01154% within the limits.
+Omit `> scored.csv` to print the report in the terminal.
 
-## Get a quality report
+#### Add conditional moments
 
-Use `--quality` with the standard headers, or select your export headers with the column options below. The report keeps the source columns and appends `yield_pct` for estimated percent within spec, then `below_ppm` and `above_ppm` for estimated parts per million beyond each limit.
-
-```sh
-gaussian-window examples/inspection-windows.csv --quality
-```
-
-The [main example](../README.md#score-inspection-limits-from-a-csv) shows the output.
-
-### Add conditional moments
-
-Use `--details` to include `mean`, `variance` and `log_mass` after the three quality columns. Small rates can appear in scientific notation. Values below the floating-point range may round to zero.
+Use `--details` to include three more columns. `mean` and `variance` describe the parts within the limits, in measurement units and squared units respectively. `log_mass` is the natural log of the probability that a part meets the limits. Small rates can appear in scientific notation and may round to zero.
 
 ```sh
 gaussian-window examples/inspection-windows.csv --details
@@ -59,7 +54,7 @@ SH-18,"1,250.390","1,250.395","1,250.00",0.125,0.011540950544391576,999095.74480
 SH-19,"1,249.70",inf,"1,250.00",0.125,99.18024640753957,8197.535924604279,0.0,1250.0028224534503,0.014770297721396451,-0.008231320482321551
 ```
 
-### Prefix result headers
+#### Prefix result headers
 
 `--prefix gw_` on its own selects `gw_yield_pct`, `gw_below_ppm` and `gw_above_ppm`. Combine it with `--details` to include `gw_mean`, `gw_variance` and `gw_log_mass`. The prefix applies to every result header and includes any separator you supply.
 
@@ -76,7 +71,7 @@ SH-18,"1,250.390","1,250.395","1,250.00",0.125,0.011540950544391576,999095.74480
 
 Use `--prefix model_` to label the estimates in a batch handoff.
 
-## Map your CSV headers
+### Map your CSV headers
 
 Run from the root of a cloned repository. The column options select the three quality columns. Add `--details` to include the conditional statistics. This synthetic fill-weight export uses grams. [Example CSV](../examples/quality-export.csv)
 
@@ -91,7 +86,7 @@ F24-018,"1,245.00","1,255.00","1,253.25",0.850,g,98.0244426611219,1.423015188799
 F24-019,"1,245.00",inf,"1,246.50",0.500,g,99.86501019683699,1349.8980316300956,0.0
 ```
 
-## Report raw gage readings
+### Report raw gage readings
 
 Check the available options with `gaussian-window --help`. The help includes these report options.
 
@@ -102,6 +97,8 @@ Check the available options with `gaussian-window --help`. The help includes the
 ```
 
 Build a weekly shaft diameter report from 36 example readings taken before inspection sorting. Run from the checkout. [Synthetic gage export](../examples/gage-export.csv) · [Synthetic drawing limits](../examples/shaft-specs.csv)
+
+The `--specs` option requires `--unit`. Use the same unit for the readings and limits, such as `--unit mm` for millimeters.
 
 ```sh
 gaussian-window examples/gage-export.csv --specs examples/shaft-specs.csv \
@@ -124,7 +121,7 @@ Week,Machine,PartNo,SpecRev,Unit,Lower limit,Upper limit,Sample count,Mean,Sampl
 
 Each row covers one machine, part and drawing revision for the ISO week. Use one row in the limits CSV per `--spec-key`. The specification keys must also be in `--group-by`. The command matches header names without regard to case or surrounding spaces. It matches key values exactly and carries the group keys into the report.
 
-Use the same unit for readings and limits. Use UTF-8, decimal points and quoted thousands separators. Blank lines are accepted. The date column accepts ISO dates and timestamps, or dates such as `12/02/2026` and `2026/12/02` with an optional time such as `15:25:00`. Add `--week 2026-W49` to rank only that ISO week. Supply `--date-column` with `--week`. Omit `--date-column` to pool all dates within each group.
+Use UTF-8, decimal points and quoted thousands separators. Blank lines are accepted. The date column accepts ISO dates and timestamps, or dates such as `12/02/2026` and `2026/12/02` with an optional time such as `15:25:00`. Add `--week 2026-W49` to rank only that ISO week. Supply `--date-column` with `--week`. Omit `--date-column` to pool all dates within each group.
 
 The CSV includes the observed counts, limits, unit, sample mean and sample standard deviation. Readings on either limit are within spec. Predicted PPM uses a normal model fitted with the sample mean and sample standard deviation. Ppk is the smaller of `(mean - lower limit) / (3 × sample SD)` and `(upper limit - mean) / (3 × sample SD)`. Check process stability and normal fit before acting on the ranks.
 
@@ -153,7 +150,7 @@ If you already have `shaft-week.csv`, you can build the same table from its rows
 gaussian-window shaft-week.csv --output shaft-week.md
 ```
 
-### List readings for recheck
+#### List readings for recheck
 
 Give the shift lead the readings that fall outside the drawing limits. This synthetic export contains 600 shaft diameter readings in mm from three lathes and two shifts over two weeks. Part B-180 changes drawing revision between weeks. [Synthetic gage export](../examples/gage-rolling.csv) · [Synthetic drawing limits](../examples/gage-rolling-specs.csv)
 
@@ -186,7 +183,7 @@ Highest predicted total: 2026-W49 / CNC-07 / A-250 / F, 124764 PPM (mostly above
 Wrote shaft-week.md
 ```
 
-### Recheck with your export headers
+#### Recheck with your export headers
 
 Use `--trace-columns` with `--recheck` to name the shift, work order and piece ID columns in that order. Matching ignores case and surrounding spaces. The output keeps the headers from the readings file and the original key values. A trace column used in `--group-by` appears once. Quote any header that contains spaces.
 
@@ -220,9 +217,11 @@ Readings from mes-od.csv. Limits from drawing-limits.csv.
 
 Choose `--output mes-recheck.csv` for Excel. Import the CSV and set `PieceID` to Text to keep leading zeros. [Excel import steps](https://support.microsoft.com/en-gb/excel/keeping-leading-zeros-and-large-numbers)
 
-## Use the browser calculator
+## Numerical methods and validation
 
-Open `docs/index.html` from the checkout. [Calculator source](index.html)
+### Use the browser calculator
+
+To calculate moments for a narrow interval on the standard-normal scale, open `docs/index.html` from the checkout. [Calculator source](index.html)
 
 ```sh
 open docs/index.html
@@ -236,9 +235,9 @@ On macOS this opens your browser. The calculator shows these results for the def
 | Conditional mean | `40.000000499996666` |
 | Conditional variance | `8.333333290587094e-14` |
 
-Use the CSV command for wide or open-ended intervals.
+For yield estimates from process statistics and inspection limits, or for intervals with wide or open-ended limits, use the [scored CSV command](#save-a-scored-csv).
 
-## Compute moments in Python
+### Compute moments in Python
 
 ```sh
 python -c 'from gaussian_window import window_moments; print(window_moments(40, 40.000001))'
@@ -256,7 +255,7 @@ For a normal variable with mean μ and standard deviation σ, pass (a − μ)/σ
 
 On a synthetic stress grid of 81 narrow intervals, `scipy.stats.truncnorm.stats` returned an impossible variance in 60. The CSV tests include independent high-precision checks for wide and one-sided cases. [Validation and error bounds](#validation) · [Technical note](../paper/technical-note.md)
 
-### Batch inputs and explicit widths
+#### Batch inputs and explicit widths
 
 The functions accept broadcastable real inputs and evaluate them in binary64. Both endpoints must be finite and distinct, and the drop from the highest to the lowest log density on each window must be at most one. Inputs with masked values raise `ValueError`.
 
@@ -282,7 +281,7 @@ print(batch.mean_u, batch.variance, batch.order)
 
 `rtol` is a positive relative variance quadrature target at most one. The package searches up to 64 nodes for a common batch order and checks borderline comparisons on the critical windows using exact binary64 inputs. Pass `order=` to study a fixed rule even when it exceeds the requested error budget. Scalar calls return scalar fields, and array calls return fields with the broadcast shape. Unsupported windows raise `ValueError`. For a nonstandard normal, first standardize the endpoints (or anchor and width), then map the conditional mean and variance back with the location and scale. Use the standardized log mass directly.
 
-### Set a tolerance or a fixed order
+#### Set a tolerance or a fixed order
 
 ```sh
 python -c 'from gaussian_window import window_moments; print(window_moments(5, 5.00001, rtol=1e-12))'
@@ -295,7 +294,7 @@ Both commands print the same result for this window. The tolerance selects order
 WindowMoments(mean=5.000004999958333, mean_u=0.499995833329167, variance=8.333333331632918e-12, variance_u=0.0833333333226388, log_variance=-25.51075757993251, log_mass=-24.93188899812526, order=4, log_density_drop=5.000004999810711e-05, variance_quadrature_rel_bound=1.0417218763952553e-14, variance_quadrature_abs_bound=8.681015634855749e-26, log_variance_quadrature_rel_bound=-32.19531630746146, log_variance_quadrature_abs_bound=-57.70607388739397)
 ```
 
-### Use an explicit width
+#### Use an explicit width
 
 Pass the width directly when adding it to the lower bound would round back to that bound.
 
@@ -307,7 +306,7 @@ python -c 'from gaussian_window import window_moments_from_width; print(window_m
 WindowMoments(mean=40.0, mean_u=0.49999999999999967, variance=8.33333333333333e-34, variance_u=0.08333333333333331, log_variance=-76.16762962559747, log_mass=-837.7603000211094, order=2, log_density_drop=4e-15, variance_quadrature_rel_bound=7.999999999999997e-15, variance_quadrature_abs_bound=6.666666666666656e-48, log_variance_quadrature_rel_bound=-32.45933485323085, log_variance_quadrature_abs_bound=-108.62696447882831)
 ```
 
-### Log mass ratios with a common anchor
+#### Log mass ratios with a common anchor
 
 Use this API when the individual log masses are so large in magnitude that subtracting them loses the difference.
 
@@ -321,16 +320,16 @@ python -c 'from gaussian_window import window_log_mass_ratio_from_width; print(w
 
 The ratio API factors out the common anchor density, then compares the widths and their scaled integrals. Both windows must lie within the supported density drop. This example returns about 0.0904. [Matched high-precision ratios](../validation/mass_ratio.csv)
 
-## Validation
+### Validation
 
 The Python functions use the variance quadrature bound to select an order for supported narrow windows. The bound describes the error from the quadrature rule in exact arithmetic and excludes floating-point rounding. [Derivation](../paper/technical-note.md#variance-error-bound-in-exact-arithmetic) · [Bound study](../validation/bound_study.csv)
 
 The accuracy table compares log mass, mean and variance against a high-precision reference. [Matched-input accuracy table](../validation/accuracy.csv) · [Comparators and timings](../validation/README.md#comparators-and-timing) · [Statistical checks](../validation/README.md#statistical-consequences)
 
-## Limitations
+### Limitations
 
-The [CSV command](../README.md#score-inspection-limits-from-a-csv) also accepts wide and open-ended windows and returns conditional moments in measurement units when requested. The technical note covers endpoint rounding, subnormal variance and finite representation of log mass. [Numerical limits](../paper/technical-note.md#inputs-and-numerical-comparisons)
+The [CSV command](../README.md#score-inspection-limits-from-a-csv) also accepts wide and open-ended windows and returns conditional moments in measurement units when requested. For extreme inputs, floating-point rounding can yield a variance of zero or a log probability of `-inf`. The technical note also covers endpoint rounding and very small positive variances. [Numerical limits](../paper/technical-note.md#inputs-and-numerical-comparisons)
 
-## Reproduction
+### Reproduction
 
 Follow the [validation guide](../validation/README.md#reproduction) to rerun the comparisons and rebuild the browser data and figures.
