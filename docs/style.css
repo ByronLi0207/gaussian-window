@@ -14,6 +14,14 @@ html { scroll-padding-top: 12px; }
 .controls input[type="range"] { width: clamp(78px, 14vw, 158px); }
 .controls output { min-width: 2.5em; }
 .table-scroll { overflow-x: auto; }
+.table-scroll-hint { display: none; }
+.validation-table { min-width: 561px; }
+.validation-table thead th, .validation-table td { white-space: nowrap; }
+.selected-window-table th:last-child, .selected-window-table td { white-space: nowrap; }
+.selected-window-table th[scope="row"] { font-weight: normal; overflow-wrap: anywhere; }
+.validation-table tbody tr:last-child th,
+.selected-window-table tbody tr:last-child th { border-bottom: 1.5px solid var(--ink); }
+#method-status:empty { margin: 0; }
 #chart { display: block; width: 100%; height: auto; }
 #chart .axis-label { font-size: 13px; }
 #chart .tick { font-size: 13px; }
@@ -60,11 +68,13 @@ section th, section td { padding-right: 10px; }
 .calc-fields { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 13px; margin: 8px 0; }
 .calc-fields input { display: block; width: 100%; }
 .field-note { margin: 5px 0 10px; color: var(--muted); font-size: 15px; }
+#calc-range-help code:last-child { white-space: nowrap; }
 .form-error { margin: 6px 0; color: #333; }
 .form-error:empty { display: none; }
 .calc-status { margin: 0 0 8px; color: var(--muted); font-size: 15px; }
 .calc-status:empty { display: none; }
 @media (max-width: 600px) {
+  .table-scroll-hint { display: block; margin: 0 0 5px; color: var(--muted); font-size: 15px; }
   .topbar div { column-gap: 11px; }
   .controls label[for="implementation"] { flex-wrap: wrap; }
   .controls { column-gap: 14px; }

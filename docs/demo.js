@@ -9,7 +9,7 @@
     scipy: "scipy.stats.truncnorm.stats",
     scipy_truncate: "scipy.stats.truncate(Normal())",
     r: "R truncnorm",
-    window: "Gaussian Window",
+    window: "gaussian-window",
   };
   const metrics = {
     variance: { label: "Conditional variance", threshold: 0.01, thresholdLabel: "1% relative error" },
@@ -65,10 +65,11 @@
   const widthInput = byId("window-width");
   const estimateInputs = [...byId("estimate").querySelectorAll("input")];
   const methodInput = byId("implementation");
-  const hasR = data.rows.some(row => row.r.variance !== null);
-  const hasTruncate = data.rows.some(row => row.scipy_truncate?.variance != null);
-  methodInput.querySelector('[value="r"]').hidden = !hasR;
-  methodInput.querySelector('[value="scipy_truncate"]').hidden = !hasTruncate;
+  const availableMetrics = Object.fromEntries(Object.keys(implementations).map(key => [
+    key, new Set(Object.keys(metrics).filter(quantity => data.rows.some(row => row[key]?.[quantity] != null))),
+  ]));
+  const hasR = availableMetrics.r.size > 0;
+  const hasTruncate = availableMetrics.scipy_truncate.size > 0;
   let method = "scipy";
   let metric = "variance";
   let selected = grid.get(keyOf(40, 1e-6));
@@ -80,19 +81,19 @@
     return implementations[key];
   }
 
-  function toScientific(value, digits = 3) {
-    const [digitsText, exponent] = value.toExponential(digits).split("e");
-    return `${digitsText.replace("-", "−")} × 10<sup>${String(Number(exponent)).replace("-", "−")}</sup>`;
+  function toScientific(value, significantDigits) {
+    const [mantissa, exponent] = value.toExponential(significantDigits - 1).split("e");
+    return `${String(Number(mantissa)).replace("-", "−")}&nbsp;×&nbsp;10<sup>${String(Number(exponent)).replace("-", "−")}</sup>`;
   }
 
-  function formatValue(value, digits = 3) {
+  function formatValue(value, significantDigits = 6) {
     if (value === null) return "Unavailable";
     if (value === -Infinity) return "−∞";
     if (!Number.isFinite(value)) return "Nonfinite";
     if (value === 0) return "0";
     const size = Math.abs(value);
-    if (size < .001 || size >= 100000) return toScientific(value, digits);
-    return Number(value.toPrecision(digits + 1)).toString().replace("-", "−");
+    if (size < .001 || size >= 100000) return toScientific(value, significantDigits);
+    return Number(value.toPrecision(significantDigits)).toString().replace("-", "−");
   }
 
   const decimalValue = value => Object.is(value, -0) ? "-0" : String(value);
@@ -180,17 +181,17 @@
   }
 
   function renderDetails() {
-    const interval = `[${selected.a}, ${selected.b}]`;
+    const interval = windowLabel(selected);
     const name = methodName(method);
     const value = selected[method]?.[metric] ?? null;
     const state = cellBand(selected);
     const label = metrics[metric].label.toLowerCase();
-    const valueLabel = formatValue(value, metric === "variance" ? 3 : 7);
+    const valueLabel = formatValue(value);
     let finding;
     if (state === "unavailable") {
       finding = `this comparison provides no ${label} estimate for ${name}`;
     } else if (state === "above") {
-      finding = `${name} gives ${valueLabel}, or ${formatValue(value / selected.varianceCeiling, 2)} times the ${formatValue(selected.varianceCeiling)} variance ceiling`;
+      finding = `${name} gives ${valueLabel}, or ${formatValue(value / selected.varianceCeiling, 3)} times the ${formatValue(selected.varianceCeiling)} variance ceiling`;
     } else if (state === "nonpositive") {
       finding = `${name} gives a nonpositive variance of ${valueLabel}`;
     } else if (state === "nonfinite") {
@@ -214,7 +215,7 @@
         .map(id => [methodName(id), selected[id]?.[metric] ?? null]),
     ];
     byId("case-values").innerHTML = measurements.map(([caption, number]) =>
-      `<tr><td>${caption}</td><td>${formatValue(number, metric === "variance" ? 3 : 7)}</td></tr>`
+      `<tr><th scope="row">${caption.replaceAll(".", ".<wbr>")}</th><td>${formatValue(number)}</td></tr>`
     ).join("");
   }
 
@@ -230,6 +231,26 @@
     const power = String(Math.round(Math.log10(width)));
     const superscript = { "-": "⁻", "0": "⁰", "1": "¹", "2": "²", "3": "³", "4": "⁴", "5": "⁵", "6": "⁶", "7": "⁷", "8": "⁸", "9": "⁹" };
     return "10" + [...power].map(char => superscript[char]).join("");
+  }
+
+  function windowLabel(row) {
+    return row.nominalWidth < 1e-8
+      ? `a = ${row.a}, nominal width ${widthLabel(row.nominalWidth)}`
+      : `[${row.a}, ${row.b}]`;
+  }
+
+  function updateMethodOptions() {
+    const scipy = methodInput.querySelector('[value="scipy"]');
+    scipy.textContent = metric === "log_mass" ? "SciPy normal log tails" : "SciPy truncnorm.stats";
+    for (const option of methodInput.options) {
+      option.hidden = option.disabled = !availableMetrics[option.value].has(metric);
+    }
+    const status = byId("method-status");
+    status.textContent = "";
+    if (!availableMetrics[method].has(metric)) {
+      status.textContent = `${implementations[method]} has no ${metrics[metric].label.toLowerCase()} estimates in this grid. Showing ${scipy.textContent}.`;
+      method = methodInput.value = "scipy";
+    }
   }
 
   function renderGrid() {
@@ -249,8 +270,6 @@
       title.textContent = description;
     }
     byId("figure-title").textContent = `${metrics[metric].label} error across the grid`;
-    methodInput.querySelector('[value="scipy"]').textContent =
-      metric === "log_mass" ? "SciPy normal log tails" : "SciPy truncnorm.stats";
     widthInput.min = String(widths.findIndex(width => grid.has(keyOf(selected.a, width))));
     widthInput.value = String(widths.indexOf(selected.nominalWidth));
     const width = widthLabel(selected.nominalWidth);
@@ -258,7 +277,7 @@
     byId("width-value").textContent = width;
     byId("width-context").innerHTML = `Nominal width at <var>a</var> = ${selected.a}`;
     const selectedPrefix = chart.dataset.compact === "true" ? "" : "Selected window ";
-    byId("plot-selection").textContent = `${selectedPrefix}[${selected.a}, ${selected.b}]`;
+    byId("plot-selection").textContent = `${selectedPrefix}${windowLabel(selected)}`;
     const { thresholdLabel } = metrics[metric];
     const marks = [
       ["close", "•", `< ${thresholdLabel}`], ["large", "◆", `≥ ${thresholdLabel}`],
@@ -317,9 +336,9 @@
     : breakdown;
   const workingPrecision = `${data.referencePrecision} decimal digits of working precision`;
   byId("grid-description").textContent = `Figure 1. Errors at the represented endpoints against reference values computed with ${workingPrecision}.`;
-  byId("validation-caption").textContent = `Table 1. Maximum errors across ${data.rows.length} windows. Reference values used ${workingPrecision}.`;
+  byId("validation-caption").textContent = `Table 1. Maximum errors across ${data.rows.length} windows.`;
   const tableMethods = [
-    ["package", "Gaussian Window"], ["quadpack", "Adaptive quadrature"],
+    ["package", implementations.window], ["quadpack", "Adaptive quadrature"],
     ["scipy", implementations.scipy], ["scipy_truncate", implementations.scipy_truncate],
     ["r", implementations.r],
   ];
@@ -331,7 +350,7 @@
     if (!errors.some(Number.isFinite)) continue;
     const row = document.createElement("tr");
     row.innerHTML = `<th scope="row">${label}</th>${errors.map(error =>
-      `<td>${Number.isFinite(error) ? formatValue(error, 2) : "—"}</td>`
+      `<td>${Number.isFinite(error) ? formatValue(error, 3) : "—"}</td>`
     ).join("")}`;
     byId("validation-results").append(row);
   }
@@ -398,31 +417,39 @@
   for (const input of estimateInputs) {
     input.addEventListener("change", () => {
       metric = input.value;
+      updateMethodOptions();
       renderGrid();
     });
   }
   methodInput.addEventListener("change", () => {
     method = methodInput.value;
+    byId("method-status").textContent = "";
     renderGrid();
   });
   widthInput.addEventListener("input", () => {
     selectRow(grid.get(keyOf(selected.a, widths[Number(widthInput.value)])));
   });
   byId("sloped-window").addEventListener("click", () => {
-    const sloped = grid.get(keyOf(8, 0.1));
-    metric = "variance";
-    estimateInputs.find(input => input.value === metric).checked = true;
-    method = methodInput.value = sloped.r.variance === null ? "scipy" : "r";
-    selectRow(sloped, true);
+    selectRow(grid.get(keyOf(8, 0.1)), true);
   });
+  updateMethodOptions();
   layoutGrid();
   new ResizeObserver(layoutGrid).observe(chartFrame);
 
   function inputNumber(id, message) {
     const text = byId(id).value.trim();
-    const number = Number(text);
-    if (text === "" || !Number.isFinite(number) || /^[-+]?0[xob]/i.test(text)) throw new RangeError(message);
+    const decimal = /^[+-]?(?:(?:\d+|\d{1,3}(?:,\d{3})+)(?:\.\d*)?|\.\d+)(?:e[+-]?\d+)?$/i;
+    const number = Number(text.replaceAll(",", ""));
+    if (!decimal.test(text) || !Number.isFinite(number)) throw new RangeError(message);
     return number;
+  }
+
+  function calculatorError(message) {
+    if (message === "Each window must have a log-density drop no greater than 1") {
+      return "The bell curve changes too much across this interval. Move the endpoints closer together or enter a smaller width. For a wider interval, use the CSV command below.";
+    }
+    if (message.startsWith("rtol cannot be reached")) return "Try a larger tolerance or a narrower interval.";
+    return message;
   }
 
   const reportingFields = byId("calculator").querySelectorAll("tbody td[id]");
@@ -450,16 +477,22 @@
   function calculate() {
     byId("calc-status").textContent = "";
     try {
-      const a = inputNumber("calc-a", "Enter a finite lower endpoint.");
+      const a = inputNumber("calc-a", "Enter a number for the lower endpoint, such as 1,000 or 0.5.");
       const widthMode = byId("calc-mode").value === "width";
-      const second = inputNumber("calc-second", widthMode ? "Enter a finite width." : "Enter a finite upper endpoint.");
-      const rtol = inputNumber("calc-rtol", "Enter a finite relative tolerance.");
+      const second = inputNumber("calc-second", widthMode ? "Enter a number for the width, such as 0.001." : "Enter a number for the upper endpoint, such as 1,000.001.");
+      if (widthMode && second <= 0) throw new RangeError("Enter a width greater than zero, such as 0.001.");
+      if (!widthMode && second <= a) {
+        throw new RangeError("Enter an upper endpoint greater than the lower endpoint. If the values round to the same number, switch to explicit width.");
+      }
+      const toleranceMessage = "Enter a tolerance greater than 0 and at most 1. Try 1e-12.";
+      const rtol = inputNumber("calc-rtol", toleranceMessage);
+      if (!(rtol > 0 && rtol <= 1)) throw new RangeError(toleranceMessage);
       const result = widthMode
         ? kernel.windowMomentsFromWidth(a, second, { rtol })
         : kernel.windowMoments(a, second, { rtol });
       for (const field of reportingFields) {
-        const value = result[field.id.slice(5)];
-        field.textContent = decimalValue(value);
+        const quantity = field.id.slice(5);
+        field.innerHTML = formatValue(result[quantity], quantity === "mean" ? 9 : 6);
       }
       const record = {
         mode: widthMode ? "width" : "endpoints",
@@ -470,7 +503,7 @@
       byId("calc-error").textContent = "";
     } catch (error) {
       clearResults();
-      byId("calc-error").textContent = error.message;
+      byId("calc-error").textContent = calculatorError(error.message);
     }
   }
 

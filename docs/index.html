@@ -4,7 +4,8 @@
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
   <meta name="description" content="Compare numerical estimates of log mass, mean, and variance in narrow standard-normal intervals.">
-  <title>Gaussian Window: moments of narrow normal intervals</title>
+  <title>gaussian-window</title>
+  <link rel="icon" type="image/png" href="favicon.png">
   <link rel="stylesheet" href="article.css">
   <link rel="stylesheet" href="style.css">
   <script defer src="quadrature-rules.js"></script>
@@ -17,12 +18,11 @@
     <div><a href="#calculator">Calculator</a><a href="#stress-test">Error grid</a><a href="#method">Quadrature bound</a><a href="#validation">Accuracy data</a></div>
   </nav>
   <main>
-    <h1>Gaussian Window: moments of narrow normal intervals</h1>
-    <p class="byline">ByronLi0207 · version 0.1.0 · 2 December 2026</p>
+    <h1>gaussian-window</h1>
+    <p>Calculate the mean, variance, and log probability within a narrow interval of the standard normal distribution. Use the error grid to compare methods on example intervals.</p>
     <section aria-labelledby="calculator-title" id="calculator">
       <h2 id="calculator-title">Calculate moments for a window</h2>
-      <p>Find the mean, variance, and log probability of a standard normal within an interval. Use an explicit width when the upper endpoint rounds to the same value as the lower endpoint.</p>
-      <p>To estimate yield from specification limits, a process mean, and a standard deviation, use the <a href="https://github.com/ByronLi0207/gaussian-window#score-inspection-limits-from-a-csv">CSV quality report</a>.</p>
+      <p>Enter two endpoints, or enter a lower endpoint and a width if the endpoints are too close for the browser to tell them apart. For inspection limits in your own measurement units, use the <a href="https://github.com/ByronLi0207/gaussian-window#score-inspection-limits-from-a-csv">CSV quality report</a>.</p>
       <form id="calculator-form" novalidate>
         <label for="calc-mode">Window input</label>
         <select id="calc-mode">
@@ -40,10 +40,10 @@
             <input id="calc-rtol" type="text" inputmode="decimal" value="1e-12" autocomplete="off" spellcheck="false" aria-describedby="calc-rtol-help">
           </label>
         </div>
-        <p id="calc-rtol-help" class="field-note">Use a tolerance in (0, 1]. The calculation uses at most 64 nodes and rejects requests beyond that limit.</p>
+        <p id="calc-rtol-help" class="field-note">Enter a tolerance greater than 0 and at most 1. The default is 1e-12.</p>
         <button type="submit">Calculate moments</button>
         <p id="calc-error" class="form-error" role="alert"></p>
-        <p id="calc-range-help" class="field-note">Use finite endpoints with the lower endpoint below the upper endpoint, or a finite positive width. The highest density in the window can be at most <var>e</var> times the lowest. For wider or open-ended intervals, use the <a href="https://github.com/ByronLi0207/gaussian-window#score-inspection-limits-from-a-csv">CSV command</a> <code>gaussian-window input.csv &gt; scored.csv</code>.</p>
+        <p id="calc-range-help" class="field-note">Use two numbers in increasing order or a width greater than zero. Within the interval, the bell curve must stay at least about 37% as high as its highest point there. Try [1.5, 2] for a shorter interval. For wider or open-ended intervals, see the <a href="https://github.com/ByronLi0207/gaussian-window#score-inspection-limits-from-a-csv">CSV command</a> <code>gaussian-window input.csv &gt; scored.csv</code>. Add <code>--details</code> for the mean, variance, and log probability.</p>
       </form>
       <p id="calc-status" class="calc-status" aria-live="polite"></p>
       <div class="table-scroll">
@@ -98,15 +98,16 @@
           <select id="implementation">
             <option value="scipy">SciPy truncnorm.stats</option>
             <option value="scipy_truncate" hidden>SciPy truncate(Normal())</option>
-            <option value="r">R truncnorm</option>
-            <option value="window">Gaussian Window</option>
+            <option value="r" hidden>R truncnorm</option>
+            <option value="window">gaussian-window</option>
           </select>
         </label>
         <label class="width-control" for="window-width"><span id="width-context">Nominal width at <var>a</var> = 40</span>
-          <input id="window-width" type="range" min="0" max="10" step="1" value="5">
+          <input id="window-width" type="range" min="0" max="10" step="1" value="5" aria-labelledby="width-context">
           <output id="width-value" for="window-width">10⁻⁶</output>
         </label>
       </div>
+      <p id="method-status" class="field-note" role="status"></p>
 
       <div class="chart-frame">
         <svg id="chart" viewBox="0 0 920 314" width="100%" role="group" aria-label="Synthetic stress grid" aria-describedby="legend chart-caption"></svg>
@@ -116,7 +117,7 @@
       <figcaption id="chart-caption">
         <span id="grid-description">Figure 1. Errors against reference values computed with 110 decimal digits of working precision.</span>
         Blank cells fall outside the supported range. <a href="#grid-values">Selected values and CSV</a>.
-        <span class="figure-source">Source: <code>validation/accuracy.csv</code> · ByronLi0207/gaussian-window</span>
+        <span class="figure-source">Source data in <code>validation/accuracy.csv</code></span>
       </figcaption>
     </figure>
 
@@ -145,18 +146,19 @@
 
     <section aria-labelledby="validation">
       <h2 id="validation">Validation</h2>
-      <div class="table-scroll">
-        <table>
-          <caption id="validation-caption">Table 1. Maximum error against the high-precision reference across the synthetic stress windows.</caption>
+      <p class="table-scroll-hint">Scroll sideways to see all error columns.</p>
+      <div class="table-scroll" role="region" aria-labelledby="validation-caption" tabindex="0">
+        <table class="validation-table">
+          <caption id="validation-caption">Table 1. Maximum errors across the stress grid.</caption>
           <thead><tr><th scope="col">Method</th><th scope="col">Log mass<br>absolute error</th><th scope="col">Normalized mean<br>absolute error</th><th scope="col">Normalized variance<br>relative error</th></tr></thead>
           <tbody id="validation-results"></tbody>
         </table>
       </div>
-      <p>The browser and Python parity check covers the plotted grid, adjacent binary64 endpoints, explicit widths, and rejected inputs. The working precision describes the reference computation. The table reports the measured errors of each method. The first SciPy row uses <code>scipy.stats.truncnorm.stats</code> for moments and normal log tails for interval mass. The <code>truncate(Normal())</code> row uses that distribution's moment methods.</p>
+      <p>The errors are measured against the same high-precision reference as the error grid. The first SciPy row uses <code>scipy.stats.truncnorm.stats</code> for moments and normal log tails for interval mass. The <code>truncate(Normal())</code> row uses the distribution's moment methods.</p>
       <p>Sources: <code>validation/summary.json</code>, <code>validation/accuracy.csv</code>, and <code>validation/demo_parity.csv</code>.</p>
       <h3 id="grid-values">Selected window</h3>
       <div class="table-scroll">
-        <table>
+        <table class="selected-window-table">
           <caption id="selected-window-caption"></caption>
           <thead><tr><th scope="col">Source</th><th scope="col" id="detail-heading">Conditional variance</th></tr></thead>
           <tbody id="case-values"></tbody>
