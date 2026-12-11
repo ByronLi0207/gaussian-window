@@ -7,6 +7,8 @@
 
 Install the package and run these examples from the root of the cloned repository. [Installation](../README.md#install) [Wafer thickness case](case-furnace.md#estimate-yield)
 
+Another worked case compares two phases of a piston ring process. [Piston ring case](case-piston-rings.md)
+
 ### Prepare a CSV
 
 Supply four columns in measurement units. `lower` and `upper` are the specification limits. `loc` and `scale` are the process mean and positive standard deviation. Estimate them from representative measurements taken before screening. Check that the process is stable and the normal model fits those measurements. Estimates from accepted parts alone can misstate yield. [NIST process capability handbook](https://www.itl.nist.gov/div898/handbook/pmc/section1/pmc16.htm)
