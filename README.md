@@ -42,7 +42,7 @@ After [installation](#install), run these examples from the root of the cloned r
 | --- | --- |
 | [Add moments to a quality report](docs/details.md#add-conditional-moments) | `gaussian-window examples/inspection-windows.csv --details` |
 | [Save a scored CSV](docs/details.md#save-a-scored-csv) | `gaussian-window examples/inspection-windows.csv > scored.csv` |
-| [Rank machine groups from gage readings](docs/details.md#report-raw-gage-readings) | `gaussian-window --help` |
+| [Rank machine groups from gage readings](docs/details.md#report-raw-gage-readings) | `gaussian-window examples/gage-export.csv --specs examples/shaft-specs.csv --group-by Machine PartNo SpecRev --spec-key PartNo SpecRev --value-column OD_mm --date-column MeasuredAt --unit mm --lower-column LSL_mm --upper-column USL_mm --output shaft-week.csv` |
 | [Estimate wafer yield from real data](docs/case-furnace.md#estimate-yield) | `gaussian-window examples/furnace-input.csv --quality` |
 | [Open the calculator on macOS](docs/details.md#use-the-browser-calculator) | `open docs/index.html` |
 
