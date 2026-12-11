@@ -632,13 +632,8 @@ def _scored_report(path: Path) -> tuple[tuple[str, ...], list[ReportRow]]:
 
 def _measurement_command(args: argparse.Namespace) -> int:
     try:
-        if args.trace_columns is not None:
-            if not (args.recheck or args.handoff):
-                raise ValueError(
-                    "Use --trace-columns with --recheck. It also works with --handoff."
-                )
-            if len(args.trace_columns) < 3:
-                raise ValueError("Give --trace-columns at least three headers for tracing parts.")
+        if args.trace_columns is not None and not (args.recheck or args.handoff):
+            raise ValueError("Use --trace-columns with --recheck. It also works with --handoff.")
         if args.handoff and args.recheck:
             raise ValueError(
                 "Use --handoff to include rechecks with the summary, or use --recheck."
@@ -804,7 +799,7 @@ def main() -> int:
         "--trace-columns",
         nargs="+",
         metavar="HEADER",
-        help="three or more part identifiers for --recheck or --handoff (default: Shift WorkOrder SerialNo)",
+        help="one or more identifiers for --recheck or --handoff (default: Shift WorkOrder SerialNo)",
     )
     parser.add_argument(
         "--unit", help="measurement unit shared by the values and limits (required with --specs)"

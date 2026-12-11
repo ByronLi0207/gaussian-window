@@ -744,6 +744,24 @@ def test_custom_trace_rejects_invalid_headers(
     assert not output.exists()
 
 
+def test_recheck_accepts_a_single_trace_header(tmp_path, custom_trace_exports):
+    output = tmp_path / "recheck.csv"
+    result = run_report(
+        *custom_trace_exports,
+        output,
+        "--date-column",
+        "timestamp",
+        "--recheck",
+        "--trace-columns",
+        "PieceID",
+    )
+
+    assert result.returncode == 0, result.stderr
+    headings, rows = read_report(output)
+    assert headings[:6] == ["Week", "Machine", "PartNo", "SpecRev", "PieceID", "Timestamp"]
+    assert [row["PieceID"] for row in rows] == ["00008", "00009", "00012"]
+
+
 def test_custom_trace_requires_recheck(tmp_path, custom_trace_exports):
     output = tmp_path / "rank.csv"
     result = run_report(

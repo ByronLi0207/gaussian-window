@@ -8,6 +8,7 @@
 Install the package and run these examples from the root of the cloned repository. [Installation](../README.md#install) [Wafer thickness case](case-furnace.md#estimate-yield)
 
 Another worked case compares two phases of a piston ring process. [Piston ring case](case-piston-rings.md)
+Compare two days of British power grid frequency against the normal operating limits. [Grid frequency case](case-grid-frequency.md)
 
 ### Prepare a CSV
 
@@ -187,7 +188,7 @@ Wrote shaft-week.md
 
 #### Recheck with your export headers
 
-Use `--trace-columns` with `--recheck` to name the shift, work order and piece ID columns. Add other trace headers after those three, such as a sample ID or gage ID. Matching ignores case and surrounding spaces. The output keeps the headers from the readings file and the original key values. A trace column used in `--group-by` appears once. The reading header includes the measurement name from `--value-column`. Quote any header that contains spaces.
+Use `--trace-columns` with `--recheck` to name one or more identifiers, such as a record ID or the shift, work order and piece ID. Matching ignores case and surrounding spaces. The output keeps the headers from the readings file and the original key values. A trace column used in `--group-by` appears once. The reading header includes the measurement name from `--value-column`. Quote any header that contains spaces.
 
 This synthetic example has 48 shaft diameter readings from two lathes and two shifts. The upper limit for OD-320 tightens from 32.040 to 32.035 mm when the drawing changes from B to C. [Example readings](../examples/mes-od.csv) and [example drawing limits](../examples/drawing-limits.csv).
 
