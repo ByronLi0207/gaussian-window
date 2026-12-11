@@ -83,3 +83,4 @@ section th, section td { padding-right: 10px; }
   .calc-fields { grid-template-columns: 1fr; }
   .equations { margin-left: 4px; }
 }
+.sci { white-space: nowrap; }

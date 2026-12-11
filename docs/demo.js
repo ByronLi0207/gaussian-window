@@ -83,7 +83,7 @@
 
   function toScientific(value, significantDigits) {
     const [mantissa, exponent] = value.toExponential(significantDigits - 1).split("e");
-    return `${String(Number(mantissa)).replace("-", "−")}&nbsp;×&nbsp;10<sup>${String(Number(exponent)).replace("-", "−")}</sup>`;
+    return `<span class="sci">${String(Number(mantissa)).replace("-", "−")}&nbsp;×&nbsp;10<sup>${String(Number(exponent)).replace("-", "−")}</sup></span>`;
   }
 
   function formatValue(value, significantDigits = 6) {
