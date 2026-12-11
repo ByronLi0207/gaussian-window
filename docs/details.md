@@ -125,7 +125,7 @@ Week,Machine,PartNo,SpecRev,Unit,Lower limit,Upper limit,Sample count,Mean,Sampl
 
 Each row covers one machine, part and drawing revision for the ISO week. Use one row in the limits CSV per `--spec-key`. The specification keys must also be in `--group-by`. The command matches header names without regard to case or surrounding spaces. It matches key values exactly and carries the group keys into the report.
 
-Use UTF-8, decimal points and quoted thousands separators. Blank lines are accepted. The date column accepts ISO dates and timestamps, or dates such as `12/02/2026` and `2026/12/02` with an optional time such as `15:25:00`. Add `--week 2026-W49` to rank only that ISO week. Supply `--date-column` with `--week`. Omit `--date-column` to pool all dates within each group.
+Use UTF-8, decimal points and quoted thousands separators. Blank lines are accepted. The date column accepts ISO dates and timestamps, or `MM/DD/YYYY` and `YYYY/MM/DD` with an optional time such as `15:25:00`. Add `--week 2026-W49` to rank only that ISO week. Supply `--date-column` with `--week`. Omit `--date-column` to pool all dates within each group.
 
 The CSV includes the observed counts, limits, unit, sample mean and sample standard deviation. Readings on either limit are within spec. Predicted parts per million (PPM) come from a normal model fitted with the sample mean and sample standard deviation. Ppk is the smaller of `(mean - lower limit) / (3 × sample SD)` and `(upper limit - mean) / (3 × sample SD)`.
 
@@ -235,6 +235,56 @@ gaussian-window examples/meter-demand.csv --group-by Site --value-column 'Active
 Week,Site,Unit,Threshold,Sample count,P50,P90,Above threshold,Above threshold (%)
 2026-W50,Building-A,kW,75,6,75.000,81.500,3,50.00
 2026-W50,Building-B; Annex,kW,75,6,70.050,75.000,0,0.00
+```
+
+#### Report both sides of an observed range
+
+Use `--observed-range=LOWER:UPPER` when either side of a range matters. Readings equal to either threshold stay in the sample count and count toward neither tail, as in this [synthetic bus departure export](../examples/bus-timepoints.csv).
+
+```sh
+gaussian-window examples/bus-timepoints.csv --group-by Route \
+  --value-column 'Departure Deviation (s)' --date-column 'Service Date' \
+  --week 2026-W49 --unit s --observed-range=-60:300 --output bus-week.csv
+```
+
+```csv
+Week,Route,Unit,Lower threshold,Upper threshold,Sample count,P50,P90,Below threshold,Below threshold (%),Above threshold,Above threshold (%)
+2026-W49,12,s,-60,300,7,30,420,1,14.29,2,28.57
+2026-W49,24,s,-60,300,7,45,300,2,28.57,0,0.00
+```
+
+#### Read day-first dates from a weekly export
+
+Use `--day-first` with `--date-column` for dates in `DD/MM/YYYY` order, optionally followed by a 24-hour time. This [synthetic print quality export](../examples/press-colour-checks.csv) uses UK dates and a shop threshold of 2.0 for mean colour difference.
+
+```sh
+gaussian-window examples/press-colour-checks.csv --group-by Press \
+  --value-column 'Mean Delta E00' --date-column 'Checked at' --day-first \
+  --week 2026-W49 --unit dE00 --observed-above 2.0 --output press-week.csv
+```
+
+```csv
+Week,Press,Unit,Threshold,Sample count,P50,P90,Above threshold,Above threshold (%)
+2026-W49,Press-01,dE00,2.0,4,1.9,2.6,1,25.00
+2026-W49,Press-02,dE00,2.0,4,1.8,2.8,2,50.00
+```
+
+#### Count unusable readings by group
+
+Add `--count-unusable` to an observed report to count rows with missing or unreadable measurement values by group. In this [synthetic hourly air monitoring worksheet](../examples/air-monitor-hourly.csv), blank measurements are explicit rows, and a monitor with no usable readings still appears with blank percentiles and percentages.
+
+```sh
+gaussian-window examples/air-monitor-hourly.csv \
+  --group-by 'State Code' 'County Code' 'Site Num' POC \
+  --value-column 'Sample Measurement' --date-column 'Date Local' \
+  --week 2026-W49 --unit ppm --observed-above 0.050 --count-unusable --output air-week.csv
+```
+
+```csv
+Week,State Code,County Code,Site Num,POC,Unit,Threshold,Sample count,Unusable count,P50,P90,Above threshold,Above threshold (%)
+2026-W49,44,007,9901,1,ppm,0.050,4,1,0.032,0.067,1,25.00
+2026-W49,44,007,9901,2,ppm,0.050,0,2,,,0,
+2026-W49,44,007,9902,1,ppm,0.050,3,2,0.040,0.055,1,33.33
 ```
 
 #### List readings for recheck

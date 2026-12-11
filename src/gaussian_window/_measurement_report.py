@@ -66,15 +66,18 @@ def is_iso_week(value: str) -> bool:
     return True
 
 
-def observed_fields(percentiles: Sequence[int], *, below: bool) -> tuple[str, ...]:
-    side = "Below" if below else "Above"
+def observed_fields(
+    percentiles: Sequence[int], *, below: bool, above: bool, count_unusable: bool
+) -> tuple[str, ...]:
+    thresholds = ("Lower threshold", "Upper threshold") if below and above else ("Threshold",)
+    sides = ("Below", "Above") if below and above else ("Below" if below else "Above",)
     return (
         "Unit",
-        "Threshold",
+        *thresholds,
         "Sample count",
+        *(("Unusable count",) if count_unusable else ()),
         *(f"P{p}" for p in percentiles),
-        f"{side} threshold",
-        f"{side} threshold (%)",
+        *(field for side in sides for field in (f"{side} threshold", f"{side} threshold (%)")),
     )
 
 
@@ -424,43 +427,69 @@ def write_observed_report(
     keys: tuple[str, ...],
     groups: Mapping[tuple[str, ...], list[Decimal]],
     unit: str,
-    threshold: Decimal,
+    limits: tuple[Decimal | None, Decimal | None],
     reading_files: tuple[str, ...],
     notes: Sequence[str],
     *,
     percentiles: Sequence[int],
-    below: bool,
+    unusable: Mapping[tuple[str, ...], int] | None,
 ) -> None:
+    lower, upper = limits
+    thresholds = tuple(limit for limit in limits if limit is not None)
+    unusable_counts = unusable or {}
+
     def rows() -> Iterator[tuple[object, ...]]:
-        for key, values in sorted(groups.items()):
-            ordered = sorted(values)
+        for key in sorted(groups.keys() | unusable_counts.keys()):
+            ordered = sorted(groups.get(key, []))
             count = len(ordered)
             # The zero-based nearest-rank index is ceil(p * count / 100) - 1.
-            ranks = (ordered[(p * count - 1) // 100] for p in percentiles)
+            ranks = (ordered[(p * count - 1) // 100] if count else "" for p in percentiles)
             outside = (
-                bisect_left(ordered, threshold)
-                if below
-                else count - bisect_right(ordered, threshold)
+                bisect_left(ordered, lower) if lower is not None else None,
+                count - bisect_right(ordered, upper) if upper is not None else None,
             )
+            tails: list[int | str] = []
+            for misses in outside:
+                if misses is not None:
+                    tails.append(misses)
+                    tails.append(f"{Decimal(misses * 100) / count:.2f}" if count else "")
             yield (
                 *key,
                 unit,
-                threshold,
+                *thresholds,
                 count,
+                *((unusable_counts.get(key, 0),) if unusable is not None else ()),
                 *ranks,
-                outside,
-                f"{Decimal(outside * 100) / count:.2f}",
+                *tails,
             )
 
-    header = (*keys, *observed_fields(percentiles, below=below))
+    header = (
+        *keys,
+        *observed_fields(
+            percentiles,
+            below=lower is not None,
+            above=upper is not None,
+            count_unusable=unusable is not None,
+        ),
+    )
     with _report_destinations(output) as (destination,):
         if output.suffix.casefold() == ".md":
             destination.write(_source_note((reading_files, None), inline_limits=False))
-            side = "below" if below else "above"
-            destination.write(
-                "Percentiles use nearest rank. The percentage is the share of usable readings "
-                f"strictly {side} the threshold.\n"
-            )
+            if lower is not None and upper is not None:
+                destination.write(
+                    "Percentiles use nearest rank. Each percentage is the share of usable readings "
+                    "strictly below the lower threshold or strictly above the upper threshold.\n"
+                )
+            else:
+                side = "below" if lower is not None else "above"
+                destination.write(
+                    "Percentiles use nearest rank. The percentage is the share of usable readings "
+                    f"strictly {side} the threshold.\n"
+                )
+            if unusable is not None:
+                destination.write(
+                    "Groups with no usable readings have blank percentiles and percentages.\n"
+                )
             for note in notes:
                 destination.write(note.translate(_MARKDOWN_ESCAPES) + "\n")
             destination.write("\n")

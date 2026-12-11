@@ -1,0 +1,18 @@
+Service Date,Route,Direction,Trip ID,Timepoint,Departure Deviation (s)
+2026-11-30,12,Outbound,12-101,Central Station,-61
+2026-11-30,12,Outbound,12-102,Central Station,-60
+2026-12-01,12,Inbound,12-201,Market Square,-15
+2026-12-02,12,Inbound,12-202,Market Square,30
+2026-12-03,12,Outbound,12-103,Central Station,300
+2026-12-04,12,Inbound,12-203,Market Square,301
+2026-12-06,12,Outbound,12-104,Central Station,420
+2026-12-06,12,Inbound,12-204,Market Square,
+2026-11-30,24,Inbound,24-201,Harbour Road,-120
+2026-12-01,24,Outbound,24-101,Library Avenue,-80
+2026-12-02,24,Outbound,24-102,Library Avenue,0
+2026-12-03,24,Inbound,24-202,Harbour Road,45
+2026-12-04,24,Outbound,24-103,Library Avenue,75
+2026-12-05,24,Outbound,24-104,Library Avenue,240
+2026-12-06,24,Inbound,24-203,Harbour Road,300
+2026-12-07,12,Outbound,12-105,Central Station,-240
+2026-11-29,24,Inbound,24-204,Harbour Road,600

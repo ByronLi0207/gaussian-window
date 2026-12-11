@@ -13,6 +13,7 @@ from collections.abc import Callable, Iterable, Iterator
 from contextlib import contextmanager
 from datetime import datetime
 from decimal import Decimal, InvalidOperation, localcontext
+from functools import partial
 from hashlib import file_digest
 from itertools import combinations
 from pathlib import Path
@@ -363,9 +364,12 @@ def _decimal_value(cell: str, line: int, column: str) -> Decimal:
     return exact
 
 
-def _decimal_comma_value(cell: str, line: int, column: str) -> Decimal:
+def _decimal_comma_value(cell: str, line: int, column: str, *, count_unusable: bool) -> Decimal:
     cell = cell.strip()
     if cell and not _DECIMAL_COMMA.fullmatch(cell):
+        if count_unusable and not any(character.isdecimal() for character in cell):
+            # Count text markers without relaxing the format rules for numeric cells.
+            return _decimal_value(cell, line, column)
         raise ValueError(
             f"line {line}, column {column!r}: use a decimal comma, as in 1234,56. "
             "Use spaces to separate groups of three digits in the integer part."
@@ -373,12 +377,13 @@ def _decimal_comma_value(cell: str, line: int, column: str) -> Decimal:
     return _decimal_value(cell.translate(_DECIMAL_COMMA_TRANSLATION), line, column)
 
 
-def _week(cell: str, line: int, column: str) -> str:
+def _week(cell: str, line: int, column: str, *, day_first: bool) -> str:
     cell = cell.strip()
     try:
         day = datetime.fromisoformat(cell).date()
     except ValueError:
-        for pattern in ("%m/%d/%Y", "%Y/%m/%d"):
+        slash_date = "%d/%m/%Y" if day_first else "%m/%d/%Y"
+        for pattern in (slash_date, "%Y/%m/%d"):
             for time in ("", " %H:%M", " %H:%M:%S"):
                 try:
                     day = datetime.strptime(cell, pattern + time).date()
@@ -386,9 +391,10 @@ def _week(cell: str, line: int, column: str) -> str:
                     continue
                 year, week, _ = day.isocalendar()
                 return f"{year:04d}-W{week:02d}"
+        slash_label = "DD/MM/YYYY" if day_first else "MM/DD/YYYY"
         raise ValueError(
             f"line {line}, column {column!r}: invalid date. "
-            "Use an ISO date or timestamp, MM/DD/YYYY, or YYYY/MM/DD."
+            f"Use an ISO date or timestamp, {slash_label}, or YYYY/MM/DD."
         ) from None
     year, week, _ = day.isocalendar()
     return f"{year:04d}-W{week:02d}"
@@ -652,20 +658,25 @@ def _write_raw_report(
     output: Path,
     warn: Callable[[str], None],
     *,
-    threshold: Decimal | None,
+    observed_limits: tuple[Decimal | None, Decimal | None] | None,
 ) -> str:
     notes: list[str] = []
-    below = args.observed_below is not None
     percentiles = args.percentiles or DEFAULT_OBSERVED_PERCENTILES
-    reserved_fields = (
-        REPORT_HEADERS
-        if threshold is None
-        else frozenset(name.casefold() for name in observed_fields(percentiles, below=below))
-    )
-    inline = args.specs is None and threshold is None
+    reserved_fields = REPORT_HEADERS
+    if observed_limits is not None:
+        lower, upper = observed_limits
+        fields = observed_fields(
+            percentiles,
+            below=lower is not None,
+            above=upper is not None,
+            count_unusable=args.count_unusable,
+        )
+        reserved_fields = frozenset(name.casefold() for name in fields)
+    inline = args.specs is None and observed_limits is None
     specs = _read_specs(args.specs, spec_keys, overrides, notes) if args.specs is not None else {}
     groups: dict[tuple[str, ...], tuple[tuple[Decimal, Decimal], list[Decimal]]] = {}
     observed_groups: dict[tuple[str, ...], list[Decimal]] = defaultdict(list)
+    unusable_counts: dict[tuple[str, ...], int] = defaultdict(int)
     rechecks: list[tuple[object, ...]] = []
     count = 0
     skipped = 0
@@ -674,7 +685,11 @@ def _write_raw_report(
     recheck_header: tuple[str, ...] = ()
     first_header = (1, args.date_column or args.value_column)
     delimiter = ";" if args.decimal_comma_csv else ","
-    parse_value = _decimal_comma_value if args.decimal_comma_csv else _decimal_value
+    parse_value = (
+        partial(_decimal_comma_value, count_unusable=args.count_unusable)
+        if args.decimal_comma_csv
+        else _decimal_value
+    )
     with_recheck = args.recheck or args.handoff
     with_stability = args.spc_status is not None or args.handoff
     reading = args.value_column.strip()
@@ -728,7 +743,7 @@ def _write_raw_report(
                 timestamp = row[date_column] if date_column is not None else ""
                 week = ""
                 if args.week is not None and date_column is not None:
-                    week = _week(timestamp, row_line, header[date_column])
+                    week = _week(timestamp, row_line, header[date_column], day_first=args.day_first)
                     if week != args.week:
                         continue
                 try:
@@ -737,14 +752,19 @@ def _write_raw_report(
                     if first_skipped is None:
                         first_skipped = path, str(exc)
                     skipped += 1
-                    continue
+                    if not args.count_unusable:
+                        continue
+                    value = None
                 if args.week is None and date_column is not None:
-                    week = _week(timestamp, row_line, header[date_column])
+                    week = _week(timestamp, row_line, header[date_column], day_first=args.day_first)
                 key = _group_key(row, row_line, header, key_columns)
                 if week:
                     key = (week, *key)
+                if value is None:
+                    unusable_counts[key] += 1
+                    continue
                 count += 1
-                if threshold is not None:
+                if observed_limits is not None:
                     observed_groups[key].append(value)
                     continue
                 spec_key = tuple(row[index] for index in spec_columns)
@@ -778,8 +798,11 @@ def _write_raw_report(
             if skipped == 1
             else ("readings with blank or non-numeric values")
         )
-        notes.append(f"Skipped {skipped} {noun}.")
-    if count == 0:
+        if args.count_unusable:
+            notes.append(f"Counted {skipped} {noun} as unusable.")
+        else:
+            notes.append(f"Skipped {skipped} {noun}.")
+    if count == 0 and not unusable_counts:
         if first_skipped is not None:
             first_path, diagnostic = first_skipped
             raise ValueError(f"{first_path}: {diagnostic} No usable readings. {notes[-1]}")
@@ -798,17 +821,17 @@ def _write_raw_report(
         tuple(path.name for path in readings),
         args.specs.name if args.specs is not None else None,
     )
-    if threshold is not None:
+    if observed_limits is not None:
         write_observed_report(
             output,
             summary_keys,
             observed_groups,
             unit,
-            threshold,
+            observed_limits,
             sources[0],
             notes,
             percentiles=percentiles,
-            below=below,
+            unusable=unusable_counts if args.count_unusable else None,
         )
         return "\n".join((f"Usable readings in report: {count}.", *notes))
     if args.recheck:
@@ -955,15 +978,27 @@ def _measurement_command(args: argparse.Namespace) -> int:
             print(line, file=sys.stderr)
 
     try:
-        below = args.observed_below is not None
-        threshold = args.observed_below if below else args.observed_above
+        observed_limits: tuple[Decimal | None, Decimal | None] | None = None
+        observed_flag = ""
+        if args.observed_range is not None:
+            observed_limits = args.observed_range
+            observed_flag = "--observed-range"
+        elif args.observed_below is not None:
+            observed_limits = (args.observed_below, None)
+            observed_flag = "--observed-below"
+        elif args.observed_above is not None:
+            observed_limits = (None, args.observed_above)
+            observed_flag = "--observed-above"
         if args.percentiles is not None:
-            if threshold is None:
-                raise ValueError("Use --percentiles with --observed-above or --observed-below.")
+            if observed_limits is None:
+                raise ValueError(
+                    "Use --percentiles with --observed-above, --observed-below, or --observed-range."
+                )
             if len(set(args.percentiles)) != len(args.percentiles):
                 raise ValueError("Give each --percentiles value once.")
-        if threshold is not None:
-            observed_flag = "--observed-below" if below else "--observed-above"
+        if args.count_unusable and observed_limits is None:
+            raise ValueError("Use --count-unusable with an observed report option.")
+        if observed_limits is not None:
             for option in (
                 "specs",
                 "spec_key",
@@ -999,7 +1034,7 @@ def _measurement_command(args: argparse.Namespace) -> int:
         suffix = output.suffix.casefold() if output is not None else ""
         raw = (
             args.specs is not None
-            or threshold is not None
+            or observed_limits is not None
             or args.decimal_comma_csv
             or any(raw_options.values())
             or args.spec_key is not None
@@ -1013,6 +1048,8 @@ def _measurement_command(args: argparse.Namespace) -> int:
         if args.date_column is None and (args.week is not None or args.recheck):
             flag = "--recheck" if args.recheck else "--week"
             raise ValueError(f"Use --date-column with {flag}.")
+        if args.day_first and not args.date_column:
+            raise ValueError("Use --date-column with --day-first.")
         if (args.handoff or args.spc_status is not None) and args.week is None:
             flag = "--handoff" if args.handoff else "--spc-status"
             raise ValueError(f"Use --week with {flag} to select the report week.")
@@ -1073,7 +1110,7 @@ def _measurement_command(args: argparse.Namespace) -> int:
                         )
                     scope = "with --specs" if args.specs is not None else "for raw measurements"
                     raise ValueError(f"Use --{flag} {scope}.")
-            spec_keys = (args.spec_key or args.group_by) if threshold is None else []
+            spec_keys = (args.spec_key or args.group_by) if observed_limits is None else []
             group_columns = {name.strip().casefold() for name in args.group_by}
             if any(name.strip().casefold() not in group_columns for name in spec_keys):
                 raise ValueError("Include every --spec-key header in --group-by.")
@@ -1088,7 +1125,7 @@ def _measurement_command(args: argparse.Namespace) -> int:
                 _warn_identical_readings(readings, warn)
             overrides = (lower[0] if lower else None, upper[0] if upper else None)
             conclusion = _write_raw_report(
-                args, readings, spec_keys, overrides, output, warn, threshold=threshold
+                args, readings, spec_keys, overrides, output, warn, observed_limits=observed_limits
             )
     except (OSError, ValueError) as exc:
         for warning in handoff_warnings:
@@ -1184,6 +1221,11 @@ def main() -> int:
     parser.add_argument("--value-column", metavar="HEADER", help="header for the measured values")
     parser.add_argument("--date-column", metavar="HEADER", help="group the dates by ISO week")
     parser.add_argument(
+        "--day-first",
+        action="store_true",
+        help="read day-first dates such as 30/11/2026 in --date-column",
+    )
+    parser.add_argument(
         "--week", type=_iso_week, metavar="YYYY-Www", help="include only this ISO week"
     )
     observed = parser.add_mutually_exclusive_group()
@@ -1199,6 +1241,12 @@ def main() -> int:
         metavar="LIMIT",
         help="report P50, P90, and the observed share below LIMIT by group",
     )
+    observed.add_argument(
+        "--observed-range",
+        action="append",
+        metavar="LOWER:UPPER",
+        help="report percentiles and both tails by group, as in --observed-range=-60:300",
+    )
     parser.add_argument(
         "--percentiles",
         nargs="+",
@@ -1206,6 +1254,11 @@ def main() -> int:
         type=_percentile,
         metavar="P",
         help="choose whole percentiles from 1 to 100 for an observed report (default: 50 90)",
+    )
+    parser.add_argument(
+        "--count-unusable",
+        action="store_true",
+        help="include unusable measurement counts by group in an observed report",
     )
     parser.add_argument(
         "--recheck",
@@ -1251,10 +1304,30 @@ def main() -> int:
         except argparse.ArgumentTypeError as exc:
             parser.error(f"argument --{option.replace('_', '-')}: {exc}")
         setattr(args, option, limits[-1])
+    if args.observed_range is not None:
+        if len(args.observed_range) != 1:
+            parser.error("argument --observed-range: give one LOWER:UPPER range.")
+        endpoints = args.observed_range[0].split(":")
+        if len(endpoints) != 2:
+            parser.error(
+                "argument --observed-range: use LOWER:UPPER, as in --observed-range=-60:300."
+            )
+        try:
+            lower, upper = (
+                _observed_limit(value, decimal_comma_csv=args.decimal_comma_csv)
+                for value in endpoints
+            )
+        except argparse.ArgumentTypeError as exc:
+            parser.error(f"argument --observed-range: {exc}")
+        if lower >= upper:
+            parser.error("argument --observed-range: LOWER must be less than UPPER.")
+        args.observed_range = lower, upper
     if (
         args.recheck
         or args.handoff
         or args.decimal_comma_csv
+        or args.day_first
+        or args.count_unusable
         or any(
             getattr(args, option) is not None
             for option in (
@@ -1266,6 +1339,7 @@ def main() -> int:
                 "week",
                 "observed_above",
                 "observed_below",
+                "observed_range",
                 "percentiles",
                 "trace_columns",
                 "unit",

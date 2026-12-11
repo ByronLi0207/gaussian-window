@@ -87,6 +87,85 @@ def test_observed_report_selects_percentiles_in_requested_order(tmp_path, extens
 
 
 @pytest.mark.parametrize("extension", ["csv", "md"])
+def test_observed_range_reports_both_sides_and_includes_endpoints(tmp_path, extension):
+    raw = tmp_path / "bus.csv"
+    raw.write_text(
+        "Route,Departure Deviation (s)\n12,-61\n12,-60\n12,0\n12,300\n12,301\n12,420\n",
+        encoding="utf-8",
+    )
+    output = tmp_path / f"bus-week.{extension}"
+    result = run_cli(
+        raw,
+        "--group-by",
+        "Route",
+        "--value-column",
+        "Departure Deviation (s)",
+        "--unit",
+        "s",
+        "--observed-range=-60:300",
+        "--output",
+        output,
+    )
+
+    assert result.returncode == 0, result.stderr
+    fields = [
+        "Route",
+        "Unit",
+        "Lower threshold",
+        "Upper threshold",
+        "Sample count",
+        "P50",
+        "P90",
+        "Below threshold",
+        "Below threshold (%)",
+        "Above threshold",
+        "Above threshold (%)",
+    ]
+    values = ["12", "s", "-60", "300", "6", "0", "420", "1", "16.67", "2", "33.33"]
+    report = output.read_text(encoding="utf-8-sig")
+    if extension == "csv":
+        assert list(csv.reader(report.splitlines())) == [fields, values]
+    else:
+        assert "| " + " | ".join(fields) + " |" in report
+        assert "| " + " | ".join(values) + " |" in report
+
+
+def test_day_first_keeps_print_checks_in_their_actual_week(tmp_path):
+    raw = tmp_path / "press.csv"
+    raw.write_text(
+        "Press,Checked at,Mean Delta E00\n"
+        "P-1,30/11/2026 07:30,1.2\n"
+        "P-1,06/12/2026 10:10:00,2.6\n"
+        "P-1,07/12/2026 07:15,3.9\n",
+        encoding="utf-8",
+    )
+    output = tmp_path / "press-week.csv"
+    result = run_cli(
+        raw,
+        "--group-by",
+        "Press",
+        "--value-column",
+        "Mean Delta E00",
+        "--date-column",
+        "Checked at",
+        "--day-first",
+        "--week",
+        "2026-W49",
+        "--unit",
+        "dE00",
+        "--observed-above",
+        "2.0",
+        "--output",
+        output,
+    )
+
+    assert result.returncode == 0, result.stderr
+    assert output.read_text(encoding="utf-8-sig").splitlines()[1:] == [
+        "2026-W49,P-1,dE00,2.0,2,1.2,2.6,1,50.00"
+    ]
+
+
+@pytest.mark.parametrize("extension", ["csv", "md"])
 def test_observed_report_counts_strictly_below_negative_floor(tmp_path, extension):
     raw = tmp_path / "optics.csv"
     raw.write_text(
@@ -119,6 +198,287 @@ def test_observed_report_counts_strictly_below_negative_floor(tmp_path, extensio
     else:
         assert "strictly below the threshold" in report
         assert "| 001 | dBm | -14.10 | 3 | -14.10 | -14.09 | 1 | 33.33 |" in report
+
+
+@pytest.mark.parametrize("extension", ["csv", "md"])
+def test_observed_report_counts_unusable_readings_and_keeps_unavailable_monitors(
+    tmp_path, extension
+):
+    raw = tmp_path / "monitor.csv"
+    raw.write_text(
+        "Site Num,POC,Date Local,Sample Measurement,Qualifier\n"
+        "9901,1,2026-12-06,0,\n"
+        "9901,1,2026-12-06,0.067,1V\n"
+        "9901,1,2026-12-06,,AN\n"
+        "9901,2,2026-12-06,,AV\n"
+        "9901,2,2026-12-07,,AV\n"
+        "9901,3,2026-12-06,0.060,\n",
+        encoding="utf-8",
+    )
+    output = tmp_path / f"monitor-week.{extension}"
+    result = run_cli(
+        raw,
+        "--group-by",
+        "Site Num",
+        "POC",
+        "--value-column",
+        "Sample Measurement",
+        "--date-column",
+        "Date Local",
+        "--week",
+        "2026-W49",
+        "--unit",
+        "ppm",
+        "--observed-above",
+        "0.050",
+        "--count-unusable",
+        "--output",
+        output,
+    )
+
+    assert result.returncode == 0, result.stderr
+    assert "Usable readings in report: 3." in result.stdout
+    values = [
+        ["2026-W49", "9901", "1", "ppm", "0.050", "2", "1", "0", "0.067", "1", "50.00"],
+        ["2026-W49", "9901", "2", "ppm", "0.050", "0", "1", "", "", "0", ""],
+        ["2026-W49", "9901", "3", "ppm", "0.050", "1", "0", "0.060", "0.060", "1", "100.00"],
+    ]
+    report = output.read_text(encoding="utf-8-sig")
+    if extension == "csv":
+        header, *rows = csv.reader(report.splitlines())
+        assert header[5:7] == ["Sample count", "Unusable count"]
+        assert rows == values
+    else:
+        assert "| Sample count | Unusable count |" in report
+        for row in values:
+            assert "| " + " | ".join(row) + " |" in report
+
+
+def run_observed_boundary(raw, output, *options):
+    return run_cli(
+        raw,
+        "--group-by",
+        "Group",
+        "--value-column",
+        "Reading",
+        "--unit",
+        "s",
+        "--output",
+        output,
+        *options,
+    )
+
+
+def test_observed_range_preserves_decimal_comma_precision_at_both_edges(tmp_path):
+    raw = tmp_path / "regional.csv"
+    raw.write_bytes(
+        (
+            "\ufeffGroup;Reading;Value\r\n"
+            '"Route–East; Extension";-0,500000000000000001;0\r\n'
+            '"Route–East; Extension";-0,5;0\r\n'
+            '"Route–East; Extension";0,5;0\r\n'
+            '"Route–East; Extension";0,500000000000000001;0\r\n'
+            "West–1;-0,5;0\r\n"
+        ).encode("utf-8")
+    )
+    output = tmp_path / "boundary.csv"
+    result = run_observed_boundary(
+        raw,
+        output,
+        "--decimal-comma-csv",
+        "--observed-range=-5e-1:0.5",
+        "--percentiles",
+        "1",
+        "100",
+    )
+
+    assert result.returncode == 0, result.stderr
+    assert output.read_text(encoding="utf-8-sig").splitlines()[1:] == [
+        "Route–East; Extension,s,-0.5,0.5,4,-0.500000000000000001,0.500000000000000001,1,25.00,1,25.00",
+        "West–1,s,-0.5,0.5,1,-0.5,-0.5,0,0.00,0,0.00",
+    ]
+
+
+@pytest.mark.parametrize(
+    ("options", "diagnostic"),
+    [
+        (("--observed-range=3:2",), "LOWER must be less than UPPER"),
+        (("--observed-range=-0:0",), "LOWER must be less than UPPER"),
+        (("--observed-range=2",), "use LOWER:UPPER"),
+        (("--observed-range=:3",), "enter a finite numeric threshold"),
+        (("--observed-range=0:0e999999999999999999999999",), "enter a finite numeric threshold"),
+        (("--observed-range=0:1,500", "--decimal-comma-csv"), "use a decimal point"),
+        (("--observed-range=0:1", "--observed-above", "1"), "not allowed with argument"),
+        (("--observed-range=0:1", "--observed-range=1:2"), "give one LOWER:UPPER range"),
+        (("--observed-range=0:1", "--group-by", "Lower threshold"), "reserved report header"),
+    ],
+)
+def test_observed_range_rejects_ambiguous_limits_or_output_headers(tmp_path, options, diagnostic):
+    raw = tmp_path / "readings.csv"
+    raw.write_text("Group,Reading,Lower threshold\nA,0.5,other\n", encoding="utf-8")
+    output = tmp_path / "existing.csv"
+    output.write_bytes(b"Previous report\n")
+    result = run_observed_boundary(raw, output, *options)
+
+    assert result.returncode == 2, result.stderr
+    assert diagnostic in result.stderr
+    assert "Traceback" not in result.stderr
+    assert output.read_bytes() == b"Previous report\n"
+
+
+def test_day_first_reads_one_unicode_row_at_an_iso_year_boundary(tmp_path):
+    raw = tmp_path / "regional.csv"
+    raw.write_bytes(
+        "\ufeffGroup,Checked at,Date,Reading\r\nPress–01,01/01/2027 23:59:59,2030-01-01,2.5\r\n".encode(
+            "utf-8"
+        )
+    )
+    output = tmp_path / "boundary.csv"
+    result = run_observed_boundary(
+        raw,
+        output,
+        "--date-column",
+        "Checked at",
+        "--day-first",
+        "--week",
+        "2026-W53",
+        "--observed-above",
+        "2.0",
+    )
+
+    assert result.returncode == 0, result.stderr
+    assert output.read_text(encoding="utf-8-sig").splitlines()[1:] == [
+        "2026-W53,Press–01,s,2.0,1,2.5,2.5,1,100.00"
+    ]
+
+
+@pytest.mark.parametrize("bad_date", ["12/31/2026", "29/02/2025", "30/11/2026 24:00"])
+def test_day_first_rejects_invalid_dates_without_switching_order(tmp_path, bad_date):
+    raw = tmp_path / "regional.csv"
+    raw.write_text(
+        f"Group,Checked at,Date,Reading\nA,{bad_date},2026-12-01,2.5\n", encoding="utf-8"
+    )
+    output = tmp_path / "existing.csv"
+    output.write_bytes(b"Previous report\n")
+    result = run_observed_boundary(
+        raw,
+        output,
+        "--date-column",
+        "Checked at",
+        "--day-first",
+        "--week",
+        "2026-W49",
+        "--observed-above",
+        "2.0",
+    )
+
+    assert result.returncode == 2, result.stderr
+    assert "line 2, column 'Checked at': invalid date." in result.stderr
+    assert "DD/MM/YYYY" in result.stderr
+    assert output.read_bytes() == b"Previous report\n"
+
+
+def test_day_first_allows_unambiguous_year_first_dates(tmp_path):
+    raw = tmp_path / "regional.csv"
+    raw.write_text(
+        "Group,Date,Reading\nA,2027-01-03T23:59:59+01:00,1\nA,2027/01/02 12:00,3\n"
+        "A,04/01/2027 00:00,5\n",
+        encoding="utf-8",
+    )
+    output = tmp_path / "boundary.csv"
+    result = run_observed_boundary(
+        raw,
+        output,
+        "--date-column",
+        "Date",
+        "--day-first",
+        "--observed-above",
+        "2.0",
+    )
+
+    assert result.returncode == 0, result.stderr
+    assert output.read_text(encoding="utf-8-sig").splitlines()[1:] == [
+        "2026-W53,A,s,2.0,2,1,3,1,50.00",
+        "2027-W01,A,s,2.0,1,5,5,1,100.00",
+    ]
+
+
+def test_count_unusable_keeps_text_markers_in_regional_exports(tmp_path):
+    raw = tmp_path / "regional.csv"
+    raw.write_bytes(
+        (
+            "\ufeffGroup;Recorded;Reading;Value\r\n"
+            '"Café; East";06/12/2026;N/A;0,1\r\n'
+            "North–1;06/12/2026;NaN;0,1\r\n"
+        ).encode("utf-8")
+    )
+    extra = tmp_path / "second.csv"
+    extra.write_text(
+        'Group;Recorded;Reading;Value\n"Café; East";06/12/2026;0,0;N/A\n', encoding="utf-8"
+    )
+    output = tmp_path / "boundary.csv"
+    result = run_observed_boundary(
+        raw,
+        output,
+        "--readings",
+        extra,
+        "--decimal-comma-csv",
+        "--date-column",
+        "Recorded",
+        "--day-first",
+        "--observed-range=-0.1:0.1",
+        "--count-unusable",
+        "--percentiles",
+        "100",
+    )
+
+    assert result.returncode == 0, result.stderr
+    assert "Counted 2 readings" in result.stdout
+    assert output.read_text(encoding="utf-8-sig").splitlines()[1:] == [
+        "2026-W49,Café; East,s,-0.1,0.1,1,1,0.0,0,0.00,0,0.00",
+        "2026-W49,North–1,s,-0.1,0.1,0,1,,0,,0,",
+    ]
+
+
+def test_count_unusable_writes_a_report_for_one_unavailable_group(tmp_path):
+    raw = tmp_path / "outage.csv"
+    raw.write_text("Group,Reading\nZone–1,\n", encoding="utf-8")
+    output = tmp_path / "outage.csv.md"
+    result = run_observed_boundary(raw, output, "--observed-below", "0", "--count-unusable")
+
+    assert result.returncode == 0, result.stderr
+    assert "Usable readings in report: 0." in result.stdout
+    assert "| Zone–1 | s | 0 | 0 | 1 |  |  | 0 |  |" in output.read_text(encoding="utf-8")
+
+
+@pytest.mark.parametrize(
+    ("data_row", "diagnostic"),
+    [
+        ("A;1.234", "use a decimal comma"),
+        ("A;1 23,4", "groups of three digits"),
+        (";", "column 'Group': enter a key value"),
+    ],
+)
+def test_count_unusable_rejects_malformed_numbers_and_unassignable_rows(
+    tmp_path, data_row, diagnostic
+):
+    raw = tmp_path / "regional.csv"
+    raw.write_text(f"Group;Reading\nA;1,5\n{data_row}\n", encoding="utf-8")
+    output = tmp_path / "existing.csv"
+    output.write_bytes(b"Previous report\n")
+    result = run_observed_boundary(
+        raw,
+        output,
+        "--decimal-comma-csv",
+        "--observed-above",
+        "1.0",
+        "--count-unusable",
+    )
+
+    assert result.returncode == 2, result.stderr
+    assert "line 3" in result.stderr
+    assert diagnostic in result.stderr
+    assert output.read_bytes() == b"Previous report\n"
 
 
 def test_observed_report_reads_semicolon_export_with_decimal_commas(tmp_path):
