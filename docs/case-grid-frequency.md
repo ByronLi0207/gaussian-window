@@ -1,8 +1,11 @@
 # British power grid frequency
 
 The National Energy System Operator recorded grid frequency once per second.
-A grid analyst compares 1–2 January 2021 (UTC) against the usual 49.8–50.2 Hz band.
+A grid analyst compares 1–2 January 2021 against the usual 49.8–50.2 Hz band.
 [January data](https://www.neso.energy/data-portal/system-frequency-data/january_2021_-_historic_frequency_data) [Operating limits](https://www.neso.energy/industry-information/industry-data-and-reports)
+
+NESO publishes the timestamps in Greenwich Mean Time (GMT, UTC+00:00).
+[Timestamp time zone](https://www.neso.energy/data-portal/system-frequency-data)
 
 Supported by National Energy SO Open Data. [Open data licence](https://www.neso.energy/data-portal/neso-open-licence)
 
@@ -11,10 +14,13 @@ Supported by National Energy SO Open Data. [Open data licence](https://www.neso.
 [Install the tool](../README.md#install). Run these commands in an empty directory.
 The API returns the first 172,800 readings of January in about 6 MB.
 
+Both output CSVs start with a UTF-8 byte order mark (BOM) and use CRLF line
+endings. The output blocks show the visible text.
+
 ```sh
 curl -fsSL 'https://api.neso.energy/api/3/action/datastore_search?resource_id=fe2502b8-7fef-4027-8399-550a0c84f415&sort=_id%20asc&limit=172800&records_format=csv' \
   -o frequency.json
-python - <<'PY' > frequency.csv
+python3 - <<'PY' > frequency.csv
 import csv, json, sys
 
 with open("frequency.json") as source:

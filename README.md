@@ -29,7 +29,13 @@ SH-18 illustrates very low yield. Its 0.005 mm tolerance band is much narrower t
 
 The package requires Python 3.11 or newer and installs NumPy.
 
+On macOS or Linux, create and activate a virtual environment before installing.
+If `python3 --version` reports a version below 3.11, install Python 3.11 or newer
+and use its command (for example, `python3.13`) in the first line below.
+
 ```sh
+python3 -m venv .venv
+. .venv/bin/activate
 pip install git+https://github.com/ByronLi0207/gaussian-window
 ```
 

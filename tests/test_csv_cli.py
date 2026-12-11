@@ -1,5 +1,6 @@
 import csv
 import io
+import json
 import math
 import shlex
 import subprocess
@@ -15,6 +16,38 @@ def run_csv(path: Path, *options: str) -> subprocess.CompletedProcess[bytes]:
         capture_output=True,
         check=False,
     )
+
+
+def test_readme_install_activates_venv_before_pip():
+    repo = Path(__file__).resolve().parents[1]
+    readme = (repo / "README.md").read_text(encoding="utf-8")
+    install = readme.split("\n## Install\n", 1)[1]
+    commands = install.split("```sh\n", 1)[1].split("\n```", 1)[0].splitlines()
+
+    assert commands[:2] == ["python3 -m venv .venv", ". .venv/bin/activate"]
+    assert commands[2].startswith("pip install git+")
+
+
+def test_grid_frequency_example_converts_neso_records_with_python3(tmp_path):
+    repo = Path(__file__).resolve().parents[1]
+    case = (repo / "docs/case-grid-frequency.md").read_text(encoding="utf-8")
+    commands = case.split("```sh\n", 1)[1].split("\n```", 1)[0]
+    invocation = next(line for line in commands.splitlines() if line.endswith("> frequency.csv"))
+    assert shlex.split(invocation)[0] == "python3"
+    script = commands.split(f"{invocation}\n", 1)[1].split("\nPY\n", 1)[0]
+    timestamp = "2021-01-01T00:00:00"
+    payload = {"result": {"records": f"1,{timestamp},50.098\n"}}
+    (tmp_path / "frequency.json").write_text(json.dumps(payload), encoding="utf-8")
+
+    result = subprocess.run(
+        [sys.executable, "-c", script], cwd=tmp_path, capture_output=True, check=True
+    )
+
+    rows = csv.reader(io.StringIO(result.stdout.decode("utf-8"), newline=""))
+    assert [row for row in rows if row] == [
+        ["record_id", "dtm", "f", "Day"],
+        ["1", timestamp, "50.098", "2021-01-01"],
+    ]
 
 
 def test_readme_save_example_writes_quality_columns():
