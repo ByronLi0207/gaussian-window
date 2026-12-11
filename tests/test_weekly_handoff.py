@@ -249,6 +249,23 @@ def test_handoff_prints_observations_before_warnings(tmp_path, exports):
     assert any("matches no readings group" in warning for warning in warnings)
 
 
+def test_handoff_prints_collected_warnings_before_error(tmp_path, exports):
+    first, second, specs, _ = exports
+    second.write_bytes(first.read_bytes())
+    specs.write_text("Item,DrawingRev,LSL_mm,USL_mm\n0008,C,1249,1252\n", encoding="utf-8-sig")
+    result = run_weekly(exports, tmp_path / "handoff.md", "--handoff", "--trace-columns", "PieceID")
+
+    assert result.returncode == 2
+    assert not result.stdout
+    diagnostics = result.stderr.splitlines()
+    assert len(diagnostics) == 2, result.stderr
+    warning, error = diagnostics
+    assert warning.startswith("gaussian-window: warning: ")
+    assert f"{second.name} has identical contents to " in warning
+    assert f"{first.name}. Both files count" in warning
+    assert f"{first.name}: line 2" in error and "no specification" in error
+
+
 def test_handoff_can_send_one_recheck_csv_to_excel(tmp_path, exports, monkeypatch):
     monkeypatch.setenv("LC_ALL", "C")
     monkeypatch.setenv("PYTHONCOERCECLOCALE", "0")

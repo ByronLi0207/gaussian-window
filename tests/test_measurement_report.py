@@ -594,6 +594,36 @@ def test_recheck_markdown_keeps_week_keys_without_a_week_filter(tmp_path, rechec
     ]
 
 
+def test_handoff_shows_recheck_csv_path_relative_to_markdown(
+    tmp_path, recheck_exports, monkeypatch
+):
+    output = tmp_path / "reports" / "handoff.md"
+    companion = tmp_path / "recheck_lists" / "r.CSV"
+    output.parent.mkdir()
+    companion.parent.mkdir()
+    monkeypatch.chdir(tmp_path)
+    result = run_report(
+        *recheck_exports,
+        output.relative_to(tmp_path),
+        "--date-column",
+        "timestamp",
+        "--week",
+        "2026-W01",
+        "--handoff",
+        "--recheck-output",
+        companion,
+    )
+
+    assert result.returncode == 0, result.stderr
+    assert companion.is_file()
+    prefix = "Recheck list: "
+    reference = next(
+        line for line in output.read_text(encoding="utf-8").splitlines() if line.startswith(prefix)
+    )
+    relative_path = Path(html.unescape(reference.removeprefix(prefix).removesuffix(".")))
+    assert relative_path == Path("..", "recheck_lists", "r.CSV")
+
+
 def test_ranking_only_models_readings_in_requested_iso_week(tmp_path, recheck_exports):
     raw, specs = recheck_exports
     specs.write_text("PartNo,SpecRev,LSL_mm,USL_mm\n0007,C,1249,1251\n", encoding="utf-8")

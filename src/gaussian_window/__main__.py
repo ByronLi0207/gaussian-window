@@ -800,6 +800,8 @@ def _measurement_command(args: argparse.Namespace) -> int:
                 _warn_identical_readings(readings, warn)
             conclusion = _write_raw_report(args, readings, lower[0], upper[0], output, warn)
     except (OSError, ValueError) as exc:
+        for warning in handoff_warnings:
+            print(warning, file=sys.stderr)
         print(f"gaussian-window: {exc}", file=sys.stderr)
         return 2
     summary = f"{conclusion}\nWrote {output}"
