@@ -4,7 +4,7 @@ Estimate what share of parts from a normal process meets inspection limits and h
 
 [Open the calculator](https://byronli0207.github.io/gaussian-window/).
 
-The browser calculator shows the mean and variance within a narrow standard-normal interval. To estimate yield from specification limits, a process mean and a standard deviation, [score a CSV](#score-inspection-limits-from-a-csv).
+To estimate yield, put the specification limits, process mean and standard deviation in a CSV and [score it](#score-inspection-limits-from-a-csv). The browser calculator gives the mean and variance within a very narrow interval of a standard normal distribution.
 
 ## Score inspection limits from a CSV
 
@@ -52,11 +52,11 @@ After [installation](#install), run these examples from the root of the cloned r
 
 | Task | Command |
 | --- | --- |
-| [Add moments to a quality report](docs/details.md#add-conditional-moments) | `gaussian-window examples/inspection-windows.csv --details` |
+| [Add the mean and variance within limits](docs/details.md#add-conditional-moments) | `gaussian-window examples/inspection-windows.csv --details` |
 | [Save a scored CSV](docs/details.md#save-a-scored-csv) | `gaussian-window examples/inspection-windows.csv --quality > scored.csv` |
 | [Rank machine groups from gage readings](docs/details.md#report-raw-gage-readings) | `gaussian-window examples/gage-export.csv --specs examples/shaft-specs.csv --group-by Machine PartNo SpecRev --spec-key PartNo SpecRev --value-column OD_mm --date-column MeasuredAt --unit mm --lower-column LSL_mm --upper-column USL_mm --output shaft-week.csv` |
 | [Estimate wafer yield from real data](docs/case-furnace.md#estimate-yield) | `gaussian-window examples/furnace-input.csv --quality` |
-| [Calculate narrow-window moments on macOS](docs/details.md#use-the-browser-calculator) | `open docs/index.html` |
+| [Open the browser calculator for very narrow intervals](docs/details.md#use-the-browser-calculator) | `open docs/index.html` |
 
 After ranking the gage groups, [list individual readings for recheck](docs/details.md#list-readings-for-recheck) or [use your export's trace headers](docs/details.md#recheck-with-your-export-headers).
 
@@ -66,11 +66,7 @@ The [numerical methods and validation guide](docs/details.md#numerical-methods-a
 
 ## Tests
 
-Run from the checkout with Python 3.13, [uv](https://docs.astral.sh/uv/) and Node.js. If the install environment is active, run `deactivate` first.
-
-```sh
-make checks
-```
+Contributors can find the test command under [Reproduction](docs/details.md#reproduction).
 
 MIT license.
 

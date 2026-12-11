@@ -1,7 +1,7 @@
 # Inspection workflows and numerical methods
 
 - Estimate yield, rank groups of gage readings, or list readings for recheck. [Inspection workflows](#inspection-workflows)
-- Compute moments for narrow normal intervals, use the Python API, or reproduce the accuracy checks. [Numerical methods and validation](#numerical-methods-and-validation)
+- Calculate the mean and variance within narrow normal intervals, use the Python API, or repeat the accuracy checks. [Numerical methods and validation](#numerical-methods-and-validation)
 
 ## Inspection workflows
 
@@ -11,9 +11,9 @@ Install the package and run these examples from the root of the cloned repositor
 
 Supply four columns in measurement units. `lower` and `upper` are the specification limits. `loc` and `scale` are the process mean and positive standard deviation. Estimate them from representative measurements taken before screening. Check that the process is stable and the normal model fits those measurements. Estimates from accepted parts alone can misstate yield. [NIST process capability handbook](https://www.itl.nist.gov/div898/handbook/pmc/section1/pmc16.htm)
 
-Header matching ignores case and surrounding spaces. Use a different header for each role and choose one header per column option. If an input header matches a result header, rename the input header or choose a prefix that avoids the match. [Prefix example](#prefix-result-headers)
+The command ignores case and surrounding spaces in headers. Choose one header per option and a different column for each value. If your file already has a column named `yield_pct` or another name the command adds, rename that column or use `--prefix` to give the new columns different names. [Prefix example](#prefix-result-headers)
 
-Use UTF-8. A BOM, CRLF and blank lines are accepted. Use a period as the decimal point, as in `0.125`. Use commas only to group thousands in the integer part. The first group has one to three digits and starts with a nonzero digit. Each later group has three digits, as in `"1,250.00"`. Quote any field that contains a comma.
+Save the CSV as UTF-8. Use a period for decimals, as in `0.125`. You can group thousands with commas, as in `"1,250.00"`. Put any field that contains a comma in quotes.
 
 Each row needs all four numeric values. On invalid input the command exits with status 2 and writes no CSV. Row errors identify the file, line and column.
 
@@ -69,11 +69,11 @@ lot,Lower,Upper,Loc,Scale,gw_yield_pct,gw_below_ppm,gw_above_ppm,gw_mean,gw_vari
 SH-18,"1,250.390","1,250.395","1,250.00",0.125,0.011540950544391576,999095.7448001802,788.8456943759683,1250.39244768321,2.0815802358421605e-06,-9.067023837751126
 ```
 
-Use `--prefix model_` to label the estimates in a batch handoff.
+Use `--prefix model_` to label the estimates when you pass the file on.
 
 ### Map your CSV headers
 
-Run from the root of a cloned repository. The column options select the three quality columns. Add `--details` to include the conditional statistics. This synthetic fill-weight export uses grams. [Example CSV](../examples/quality-export.csv)
+If your export uses different headers, use the options below to specify the columns for the limits, mean and standard deviation. This synthetic fill-weight export uses grams. The command adds the estimated yield and the rates below and above the limits. Add `--details` to also get the mean and variance of parts within the limits, plus `log_mass`. [Example CSV](../examples/quality-export.csv)
 
 ```sh
 gaussian-window examples/quality-export.csv --lower-column LSL --upper-column USL --loc-column Mean --scale-column StdDev
@@ -96,7 +96,7 @@ Check the available options with `gaussian-window --help`. The help includes the
                         measurement headers that identify a group
 ```
 
-Build a weekly shaft diameter report from 36 example readings taken before inspection sorting. Run from the checkout. [Synthetic gage export](../examples/gage-export.csv) · [Synthetic drawing limits](../examples/shaft-specs.csv)
+Build a weekly shaft diameter report from 36 example readings taken before inspection sorting. Run from the checkout. [Synthetic gage export](../examples/gage-export.csv) and [synthetic drawing limits](../examples/shaft-specs.csv).
 
 The `--specs` option requires `--unit`. Use the same unit for the readings and limits, such as `--unit mm` for millimeters.
 
@@ -123,13 +123,13 @@ Each row covers one machine, part and drawing revision for the ISO week. Use one
 
 Use UTF-8, decimal points and quoted thousands separators. Blank lines are accepted. The date column accepts ISO dates and timestamps, or dates such as `12/02/2026` and `2026/12/02` with an optional time such as `15:25:00`. Add `--week 2026-W49` to rank only that ISO week. Supply `--date-column` with `--week`. Omit `--date-column` to pool all dates within each group.
 
-The CSV includes the observed counts, limits, unit, sample mean and sample standard deviation. Readings on either limit are within spec. Predicted PPM uses a normal model fitted with the sample mean and sample standard deviation. Ppk is the smaller of `(mean - lower limit) / (3 × sample SD)` and `(upper limit - mean) / (3 × sample SD)`. Check process stability and normal fit before acting on the ranks.
+The CSV includes the observed counts, limits, unit, sample mean and sample standard deviation. Readings on either limit are within spec. Predicted parts per million (PPM) come from a normal model fitted with the sample mean and sample standard deviation. Ppk is the smaller of `(mean - lower limit) / (3 × sample SD)` and `(upper limit - mean) / (3 × sample SD)`. Check process stability and normal fit before acting on the ranks.
 
-A group with one reading has no sample standard deviation. A group of identical readings has a zero sample standard deviation. Both retain observed counts and follow groups with predictions. The CSV omits sample standard deviation, predicted PPM and Ppk columns when they are empty for every group.
+A group with one reading has no sample standard deviation. A group with several identical readings has a sample standard deviation of zero. Both groups show observed counts and appear after groups with predictions. Their predicted PPM and Ppk cells are blank. The CSV leaves out `Sample SD` if every group's value is blank. It leaves out the predicted PPM and Ppk columns if no group has a prediction.
 
 Both formats sort by predicted total PPM, highest first. To keep leading zeros in identifiers, import the CSV into Excel and set the key columns to Text.
 
-Use `--output shaft-week.md` in the first command to write a table you can paste into a weekly report. Above the table are the readings and limits file names, the unit and the normal fit used for the predictions. Markdown shows a single ISO week above the table and keeps the `Week` column when the report spans multiple weeks. Weekly CSV reports keep the `Week` column for merging across weeks.
+Use `--output shaft-week.md` in the first command to write a table you can paste into a weekly report. Above the table, the report lists the file names and unit and explains how it made the predictions. If the report covers one ISO week, the week appears above the table. If it covers several weeks, the table has a `Week` column. A weekly CSV always includes `Week` so you can combine files across weeks.
 
 ISO week 2026-W49.
 
@@ -152,7 +152,7 @@ gaussian-window shaft-week.csv --output shaft-week.md
 
 #### List readings for recheck
 
-Give the shift lead the readings that fall outside the drawing limits. This synthetic export contains 600 shaft diameter readings in mm from three lathes and two shifts over two weeks. Part B-180 changes drawing revision between weeks. [Synthetic gage export](../examples/gage-rolling.csv) · [Synthetic drawing limits](../examples/gage-rolling-specs.csv)
+Give the shift lead the readings that fall outside the drawing limits. This synthetic export contains 600 shaft diameter readings in mm from three lathes and two shifts over two weeks. Part B-180 changes drawing revision between weeks. [Synthetic gage export](../examples/gage-rolling.csv) and [synthetic drawing limits](../examples/gage-rolling-specs.csv).
 
 ```sh
 gaussian-window examples/gage-rolling.csv --specs examples/gage-rolling-specs.csv \
@@ -187,7 +187,7 @@ Wrote shaft-week.md
 
 Use `--trace-columns` with `--recheck` to name the shift, work order and piece ID columns in that order. Matching ignores case and surrounding spaces. The output keeps the headers from the readings file and the original key values. A trace column used in `--group-by` appears once. Quote any header that contains spaces.
 
-This synthetic example has 48 shaft diameter readings from two lathes and two shifts. The upper limit for OD-320 tightens from 32.040 to 32.035 mm when the drawing changes from B to C. [Example readings](../examples/mes-od.csv) · [Example drawing limits](../examples/drawing-limits.csv)
+This synthetic example has 48 shaft diameter readings from two lathes and two shifts. The upper limit for OD-320 tightens from 32.040 to 32.035 mm when the drawing changes from B to C. [Example readings](../examples/mes-od.csv) and [example drawing limits](../examples/drawing-limits.csv).
 
 ```sh
 gaussian-window examples/mes-od.csv --specs examples/drawing-limits.csv \
@@ -247,17 +247,13 @@ python -c 'from gaussian_window import window_moments; print(window_moments(40, 
 WindowMoments(mean=40.000000499996666, mean_u=0.49999666666663356, variance=8.333333290587095e-14, variance_u=0.08333333332666383, log_variance=-30.115927770846096, log_mass=-814.7344690936271, order=4, log_density_drop=4.0000000399009706e-05, variance_quadrature_rel_bound=5.3335468305457646e-15, variance_quadrature_abs_bound=4.444622335989222e-28, log_variance_quadrature_rel_bound=-32.86475993141289, log_variance_quadrature_abs_bound=-62.98068770225899)
 ```
 
-Here the variance cannot exceed one quarter of the squared interval width, about 2.5e-13. On this input, SciPy 1.18.1's `scipy.stats.truncnorm.stats` returned 7.73e-06. [Variance comparison figure](../validation/README.md#matched-input-accuracy)
+The Python functions accept real numbers or arrays with shapes that NumPy can combine. Pass finite endpoints with the lower one strictly below the upper one. The highest density in the interval can be at most e times the lowest density. Unsupported intervals and inputs with masked values raise `ValueError`.
 
-The Python functions accept scalars or broadcastable arrays. They require finite windows where the highest density is at most e times the lowest density. Inputs outside this range raise `ValueError`. Use `window_moments_from_width(a, width)` when adding the width to `a` rounds back to `a`. Use `window_log_mass_ratio_from_width(a, w1, w2)` for the log probability ratio of two intervals with the same lower end.
+Use `window_moments_from_width(a, width)` when adding the width to `a` rounds back to `a`. Use `window_log_mass_ratio_from_width(a, w1, w2)` for the log probability ratio of two intervals with the same lower end.
 
-For a normal variable with mean μ and standard deviation σ, pass (a − μ)/σ and (b − μ)/σ. Convert the returned mean to μ + σ × mean and the variance to σ² × variance. Use the log mass as returned.
-
-On a synthetic stress grid of 81 narrow intervals, `scipy.stats.truncnorm.stats` returned an impossible variance in 60. The CSV tests include independent high-precision checks for wide and one-sided cases. [Validation and error bounds](#validation) · [Technical note](../paper/technical-note.md)
+For a normal variable with mean μ and standard deviation σ, pass (a − μ)/σ and (b − μ)/σ. If you pass a width, divide it by σ. Convert the returned mean to μ + σ × mean and the variance to σ² × variance. Use the log mass as returned.
 
 #### Batch inputs and explicit widths
-
-The functions accept broadcastable real inputs and evaluate them in binary64. Both endpoints must be finite and distinct, and the drop from the highest to the lowest log density on each window must be at most one. Inputs with masked values raise `ValueError`.
 
 ```python
 from gaussian_window import window_moments
@@ -272,16 +268,19 @@ print(batch.mean_u, batch.variance, batch.order)
 
 | Output | Meaning |
 | --- | --- |
-| `mean`, `variance` | Conditional moments on the standard-normal scale |
-| `mean_u`, `variance_u` | Conditional moments of the position as a fraction of the interval width |
-| `log_mass`, `log_variance` | Natural logarithms of mass and original-scale variance |
-| `order`, `log_density_drop` | Common number of quadrature nodes and drop for each input |
-| `variance_quadrature_rel_bound`, `variance_quadrature_abs_bound` | Exact-arithmetic truncation bounds evaluated in binary64 |
+| `mean`, `variance` | Mean and variance within the interval, on the standard-normal scale |
+| `mean_u`, `variance_u` | Mean and variance of the distance from the lower endpoint, measured in fractions of the interval width |
+| `log_mass`, `log_variance` | Natural logarithms of the probability of falling within the interval and of the variance on the standard-normal scale |
+| `order` | Number of integration points used for every interval |
+| `log_density_drop` | Difference between the highest and lowest log density in the interval |
+| `variance_quadrature_rel_bound`, `variance_quadrature_abs_bound` | Relative and absolute variance error bounds for the integration rule |
 | `log_variance_quadrature_rel_bound`, `log_variance_quadrature_abs_bound` | Natural logarithms of those bounds |
 
-`rtol` is a positive relative variance quadrature target at most one. The package searches up to 64 nodes for a common batch order and checks borderline comparisons on the critical windows using exact binary64 inputs. Pass `order=` to study a fixed rule even when it exceeds the requested error budget. Scalar calls return scalar fields, and array calls return fields with the broadcast shape. Unsupported windows raise `ValueError`. For a nonstandard normal, first standardize the endpoints (or anchor and width), then map the conditional mean and variance back with the location and scale. Use the standardized log mass directly.
+Each field that describes an individual interval is a scalar for scalar inputs. For array inputs, those fields have the shape of the combined input arrays.
 
 #### Set a tolerance or a fixed order
+
+Use `rtol` to set the target relative error from numerical integration when calculating the variance. It must be greater than 0 and at most 1. Use `order=` to fix the number of integration points instead. [Validation and error bounds](#validation)
 
 ```sh
 python -c 'from gaussian_window import window_moments; print(window_moments(5, 5.00001, rtol=1e-12))'
@@ -322,9 +321,16 @@ The ratio API factors out the common anchor density, then compares the widths an
 
 ### Validation
 
-The Python functions use the variance quadrature bound to select an order for supported narrow windows. The bound describes the error from the quadrature rule in exact arithmetic and excludes floating-point rounding. [Derivation](../paper/technical-note.md#variance-error-bound-in-exact-arithmetic) · [Bound study](../validation/bound_study.csv)
+The Python functions convert limits and widths to double precision (binary64). They use the variance error bound to choose the number of integration points. The bound covers the integration rule in exact arithmetic. Floating-point rounding adds a separate error. [Derivation](../paper/technical-note.md#variance-error-bound-in-exact-arithmetic)
 
-The accuracy table compares log mass, mean and variance against a high-precision reference. [Matched-input accuracy table](../validation/accuracy.csv) · [Comparators and timings](../validation/README.md#comparators-and-timing) · [Statistical checks](../validation/README.md#statistical-consequences)
+The automatic search uses up to 64 points and picks one count for the whole batch. When the error bound is close to `rtol`, it rechecks the intervals that could have the largest density drop using the exact values represented by the binary64 inputs. With a fixed `order=`, the error bound can exceed `rtol`. [Bound study](../validation/bound_study.csv)
+
+For the interval from `40` to `40.000001`, the variance can be at most one quarter of the squared interval width, about `2.5e-13`. SciPy 1.18.1's `scipy.stats.truncnorm.stats` returned `7.73e-06` for this interval. [Variance comparison figure](../validation/README.md#matched-input-accuracy)
+
+The same function returned nonpositive variances or variances above the maximum in 60 of 81 narrow test intervals. The accuracy table compares log mass, mean and variance against a high-precision reference. The CSV tests also compare results for wide and one-sided intervals against independent high-precision calculations. [Matched-input accuracy table](../validation/accuracy.csv)
+
+- [Comparators and timings](../validation/README.md#comparators-and-timing)
+- [Statistical checks](../validation/README.md#statistical-consequences)
 
 ### Limitations
 
@@ -333,3 +339,17 @@ The [CSV command](../README.md#score-inspection-limits-from-a-csv) also accepts 
 ### Reproduction
 
 Follow the [validation guide](../validation/README.md#reproduction) to rerun the comparisons and rebuild the browser data and figures.
+
+#### Run the tests
+
+Run the checks from the root of the cloned repository with Python 3.13, [uv](https://docs.astral.sh/uv/) and Node.js. If you activated an environment to install the package, run `deactivate` first.
+
+```sh
+make checks
+```
+
+## For maintainers
+
+### CSV input format
+
+The CSV reader accepts a UTF-8 byte order mark (BOM), CRLF line endings and blank lines. When you group thousands with commas, the first group must have one to three digits and start with a nonzero digit. Every group after a comma must have three digits. Commas are allowed only in the whole-number part.

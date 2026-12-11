@@ -22,9 +22,10 @@ pip install git+https://github.com/ByronLi0207/gaussian-window
 curl -fsSL https://www.itl.nist.gov/div898/software/dataplot/data/FURNACE.DAT -o FURNACE.DAT
 ```
 
-The file has a 25-line preamble and a whitespace-separated table. The fourth
-column is thickness in angstroms. Use all its values to compute a sample mean
-and sample standard deviation. Write one CSV row for the pooled process model.
+The file starts with 25 lines of notes, followed by a table with columns
+separated by spaces. The fourth column is thickness in angstroms. Use all those
+readings to calculate the sample mean and sample standard deviation. Write one
+CSV row that treats all readings as one process.
 
 ```sh
 python - <<'PY'
@@ -62,8 +63,9 @@ unit,n,lower,upper,loc,scale,yield_pct,below_ppm,above_ppm
 angstrom,168,460,660,563.0357142857143,25.38467944223335,99.9908574268853,24.644564783832898,66.7811663631445
 ```
 
-The fitted normal model puts nearly all thicknesses inside the limits. It
-estimates more parts per million above the upper limit than below the lower one.
-All sampled readings were inside the limits. The pooled estimate cannot certify
-a long-run reject rate or tell which runs or zones need adjustment.
+The normal model puts nearly all thicknesses inside the limits. It predicts
+more parts per million above the upper limit than below the lower one. All 168
+readings were inside the limits. The estimate combines all 21 runs. The
+long-run reject rate remains uncertain, and the combined estimate cannot show
+which runs or furnace zones need adjustment.
 [Study conclusions](https://www.itl.nist.gov/div898/handbook/ppc/section5/ppc515.htm)
