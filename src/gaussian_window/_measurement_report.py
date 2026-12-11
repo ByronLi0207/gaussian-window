@@ -16,6 +16,8 @@ from ._inspection import _tail_ppm
 
 PPM_FIELDS = ("Predicted below (PPM)", "Predicted above (PPM)", "Predicted total (PPM)")
 PREDICTION_FIELDS = (*PPM_FIELDS, "Ppk")
+STABILITY = "Stability"
+STABILITY_VALUES = {label.casefold(): label for label in ("Confirmed", "Out of control", "Pending")}
 CSV_FIELDS = (
     "Unit",
     "Lower limit",
@@ -85,6 +87,7 @@ class ReportRow:
     below: int
     above: int
     prediction: Prediction | None
+    stability: str | None = None
 
     def csv_cells(self) -> list[object]:
         model = self.prediction
@@ -121,6 +124,8 @@ def summarize_group(
     unit: str,
     limits: tuple[Decimal, Decimal],
     values: list[Decimal],
+    *,
+    stability: str | None = None,
 ) -> ReportRow:
     lower, upper = limits
     center = mean(values)
@@ -148,6 +153,7 @@ def summarize_group(
         sum(value < lower for value in values),
         sum(value > upper for value in values),
         prediction,
+        stability,
     )
 
 
@@ -155,12 +161,29 @@ def _markdown_row(cells: tuple[object, ...]) -> str:
     return "| " + " | ".join(str(cell).translate(_MARKDOWN_ESCAPES) for cell in cells) + " |\n"
 
 
+def _write_table(
+    destination: IO[str], header: tuple[str, ...], rows: Iterator[tuple[object, ...]]
+) -> None:
+    destination.write(_markdown_row(header))
+    destination.write(_markdown_row(("---",) * len(header)))
+    destination.writelines(_markdown_row(row) for row in rows)
+
+
+def _source_note(source_files: tuple[tuple[str, ...], str]) -> str:
+    readings, specs = source_files
+    names = ", ".join(name.translate(_MARKDOWN_ESCAPES) for name in readings)
+    return f"Readings from {names}. Limits from {specs.translate(_MARKDOWN_ESCAPES)}.\n"
+
+
 def _markdown_report(
     destination: IO[str],
     keys: tuple[str, ...],
     rows: list[ReportRow],
     *,
-    source_files: tuple[str, str] | None,
+    source_files: tuple[tuple[str, ...], str] | None,
+    spc_file: str | None = None,
+    reading: str | None = None,
+    handoff: bool = False,
 ) -> None:
     first_column = 0
     if keys[0] == "Week":
@@ -176,23 +199,45 @@ def _markdown_report(
     for name in _MARKDOWN_FIELDS:
         short = _SHORT_HEADINGS.get(name, name)
         headings.append(name if short.casefold() in key_names else short)
+    show_stability = rows[0].stability is not None
+    if show_stability:
+        headings.append(STABILITY)
     header = (*keys, *(("Unit",) if show_unit else ()), *headings)
     if not show_unit:
         unit = rows[0].unit.translate(_MARKDOWN_ESCAPES)
-        destination.write(f"Limits in {unit}.\n")
+        destination.write(
+            f"Readings and limits in {unit}.\n" if reading else f"Limits in {unit}.\n"
+        )
+    if reading:
+        destination.write(f"Measurement column: {reading.translate(_MARKDOWN_ESCAPES)}.\n")
     if source_files is not None:
-        readings, specs = (name.translate(_MARKDOWN_ESCAPES) for name in source_files)
-        destination.write(f"Readings from {readings}. Limits from {specs}.\n")
+        destination.write(_source_note(source_files))
+    if source_files is not None or show_stability:
         destination.write(
             "Predicted PPM assumes a normal distribution for each group, fitted using its "
             "sample mean and sample standard deviation.\n"
         )
+    if spc_file is not None:
+        destination.write(f"SPC status from {spc_file.translate(_MARKDOWN_ESCAPES)}.\n")
+    if show_stability:
+        destination.write(
+            "Stability comes from an external control-chart review. Missing decisions are Pending. "
+            "Use PPM and Ppk for capability only after stability and normal fit are confirmed.\n"
+        )
     destination.write("Observed shows out-of-spec count / sample count (below, above).\n\n")
-    destination.write(_markdown_row(header))
-    destination.write(_markdown_row(("---",) * len(header)))
-    destination.writelines(
-        _markdown_row((*row.key[first_column:], *row.markdown_cells(show_unit=show_unit)))
-        for row in rows
+    if handoff:
+        destination.write("## Group summary\n\n")
+    _write_table(
+        destination,
+        header,
+        (
+            (
+                *row.key[first_column:],
+                *row.markdown_cells(show_unit=show_unit),
+                *((row.stability,) if show_stability else ()),
+            )
+            for row in rows
+        ),
     )
 
 
@@ -203,11 +248,18 @@ def _csv_report(destination: IO[str], keys: tuple[str, ...], rows: list[ReportRo
     if not any(row.prediction is not None for row in rows):
         omitted.update(PREDICTION_FIELDS)
     columns = [index for index, name in enumerate(CSV_FIELDS) if name not in omitted]
+    stability = (STABILITY,) if rows[0].stability is not None else ()
     writer = csv.writer(destination)
-    writer.writerow([*keys, *(CSV_FIELDS[index] for index in columns)])
+    writer.writerow([*keys, *(CSV_FIELDS[index] for index in columns), *stability])
     for row in rows:
         cells = row.csv_cells()
-        writer.writerow([*row.key, *(cells[index] for index in columns)])
+        writer.writerow(
+            [
+                *row.key,
+                *(cells[index] for index in columns),
+                *((row.stability,) if stability else ()),
+            ]
+        )
 
 
 @contextmanager
@@ -229,35 +281,32 @@ def _report_destination(output: Path) -> Iterator[IO[str]]:
             temporary_path.unlink(missing_ok=True)
 
 
+def _recheck_conclusion(rows: list[tuple[object, ...]], count: int, week: str | None) -> str:
+    below = sum(row[-1] == "Below" for row in rows)
+    above = len(rows) - below
+    scope = f" in {week}" if week is not None else ""
+    return f"{len(rows)} of {count} readings outside limits ({below} below, {above} above){scope}."
+
+
 def write_recheck(
     output: Path,
-    keys: tuple[str, ...],
+    header: tuple[str, ...],
     rows: list[tuple[object, ...]],
     *,
     count: int,
     unit: str,
     week: str | None,
-    source_files: tuple[str, str],
+    source_files: tuple[tuple[str, ...], str],
 ) -> str:
-    below = sum(row[-1] == "Below" for row in rows)
-    above = len(rows) - below
-    scope = f" in {week}" if week is not None else ""
-    conclusion = (
-        f"{len(rows)} of {count} readings outside limits ({below} below, {above} above){scope}."
-    )
-    header = (*keys, *RECHECK_FIELDS)
+    conclusion = _recheck_conclusion(rows, count, week)
     with _report_destination(output) as destination:
         if output.suffix.casefold() == ".md":
             first_column = 1 if week is not None else 0
-            markdown_header = header[first_column:]
-            readings, specs = (name.translate(_MARKDOWN_ESCAPES) for name in source_files)
             destination.write(
                 f"{conclusion}\n\nReadings and limits in {unit.translate(_MARKDOWN_ESCAPES)}.\n\n"
             )
-            destination.write(f"Readings from {readings}. Limits from {specs}.\n\n")
-            destination.write(_markdown_row(markdown_header))
-            destination.write(_markdown_row(("---",) * len(markdown_header)))
-            destination.writelines(_markdown_row(row[first_column:]) for row in rows)
+            destination.write(_source_note(source_files) + "\n")
+            _write_table(destination, header[first_column:], (row[first_column:] for row in rows))
         else:
             writer = csv.writer(destination)
             writer.writerow((*header, "Unit"))
@@ -270,16 +319,37 @@ def write_report(
     keys: tuple[str, ...],
     rows: list[ReportRow],
     *,
-    source_files: tuple[str, str] | None = None,
+    source_files: tuple[tuple[str, ...], str] | None = None,
+    spc_file: str | None = None,
+    reading: str | None = None,
+    recheck: tuple[tuple[str, ...], list[tuple[object, ...]], int] | None = None,
 ) -> str:
     rows.sort(key=lambda row: row.prediction.total_ppm if row.prediction else -1, reverse=True)
+    recheck_conclusion = ""
     with _report_destination(output) as destination:
         if output.suffix.casefold() == ".md":
-            _markdown_report(destination, keys, rows, source_files=source_files)
+            _markdown_report(
+                destination,
+                keys,
+                rows,
+                source_files=source_files,
+                spc_file=spc_file,
+                reading=reading,
+                handoff=recheck is not None,
+            )
+            if recheck is not None:
+                header, readings, count = recheck
+                recheck_conclusion = _recheck_conclusion(readings, count, None)
+                destination.write(f"\n## Readings to recheck\n\n{recheck_conclusion}\n\n")
+                _write_table(destination, header[1:], (row[1:] for row in readings))
         else:
             _csv_report(destination, keys, rows)
 
-    first = rows[0]
+    conclusion = _report_conclusion(rows[0])
+    return f"{conclusion}\n{recheck_conclusion}" if recheck_conclusion else conclusion
+
+
+def _report_conclusion(first: ReportRow) -> str:
     model = first.prediction
     if model is None:
         return "No group has enough variation for a normal prediction."
@@ -291,4 +361,7 @@ def write_report(
     else:
         side = "equal predicted tails"
     label = " / ".join(" ".join(value.split()) for value in first.key)
-    return f"Highest predicted total: {label}, {model.total_ppm:.6g} PPM ({side})."
+    conclusion = f"Highest predicted total: {label}, {model.total_ppm:.6g} PPM ({side})."
+    if first.stability is not None:
+        conclusion += f" Stability: {first.stability}."
+    return conclusion

@@ -1,0 +1,6 @@
+Cell,Item,DrawingRev,ShiftCode,Status
+LATHE-07,OD-250,F,A,Pending
+LATHE-07,OD-250,F,B,Out of control
+LATHE-11,OD-250,F,A,Confirmed
+LATHE-11,OD-250,F,B,Confirmed
+LATHE-16,OD-320,C,A,Out of control

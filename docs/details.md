@@ -168,7 +168,7 @@ Wrote shaft-recheck.csv
 ```
 
 ```csv
-Week,Machine,PartNo,SpecRev,Shift,WorkOrder,SerialNo,Timestamp,Reading,Lower limit,Upper limit,Outside limit,Unit
+Week,Machine,PartNo,SpecRev,Shift,WorkOrder,SerialNo,Timestamp,Reading (OD_mm),Lower limit,Upper limit,Outside limit,Unit
 2026-W49,CNC-07,A-250,F,B,WO-49071B,07-00111,2026-11-30T14:17:00,25.057,24.950,25.050,Above,mm
 ```
 
@@ -185,7 +185,7 @@ Wrote shaft-week.md
 
 #### Recheck with your export headers
 
-Use `--trace-columns` with `--recheck` to name the shift, work order and piece ID columns in that order. Matching ignores case and surrounding spaces. The output keeps the headers from the readings file and the original key values. A trace column used in `--group-by` appears once. Quote any header that contains spaces.
+Use `--trace-columns` with `--recheck` to name the shift, work order and piece ID columns. Add other trace headers after those three, such as a sample ID or gage ID. Matching ignores case and surrounding spaces. The output keeps the headers from the readings file and the original key values. A trace column used in `--group-by` appears once. The reading header includes the measurement name from `--value-column`. Quote any header that contains spaces.
 
 This synthetic example has 48 shaft diameter readings from two lathes and two shifts. The upper limit for OD-320 tightens from 32.040 to 32.035 mm when the drawing changes from B to C. [Example readings](../examples/mes-od.csv) and [example drawing limits](../examples/drawing-limits.csv).
 
@@ -208,7 +208,7 @@ Readings and limits in mm.
 
 Readings from mes-od.csv. Limits from drawing-limits.csv.
 
-| Cell | Item | DrawingRev | ShiftCode | JobNo | PieceID | Timestamp | Reading | Lower limit | Upper limit | Outside limit |
+| Cell | Item | DrawingRev | ShiftCode | JobNo | PieceID | Timestamp | Reading (OD&#95;mm) | Lower limit | Upper limit | Outside limit |
 | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- |
 | LATHE-17 | OD-250 | D | A | J500171 | 000518 | 2026-12-07T12:13:00 | 24.947 | 24.950 | 25.050 | Below |
 | LATHE-12 | OD-320 | C | B | J500122 | 000521 | 2026-12-07T14:10:00 | 32.039 | 31.960 | 32.035 | Above |
@@ -216,6 +216,44 @@ Readings from mes-od.csv. Limits from drawing-limits.csv.
 | LATHE-12 | OD-320 | C | B | J500122 | 000525 | 2026-12-07T16:40:00 | 32.036 | 31.960 | 32.035 | Above |
 
 Choose `--output mes-recheck.csv` for Excel. Import the CSV and set `PieceID` to Text to keep leading zeros. [Excel import steps](https://support.microsoft.com/en-gb/excel/keeping-leading-zeros-and-large-numbers)
+
+### Prepare a weekly shift handoff
+
+Use `--readings` for each additional export. Each file uses the same mapped headers. Pass each shift export once. Use `--handoff` with an ISO week to write one Markdown file with the group summary and the readings to recheck.
+
+Supply the outside diameters in mm, a drawing limits CSV, and the control-chart decisions for the selected week. The decision CSV needs every `--group-by` header plus `Status`. Use one row per group with `Confirmed`, `Out of control` or `Pending`. Match the original key values exactly, including leading zeros. Missing decisions show as `Pending`. Use PPM and Ppk for capability only after stability and normal fit are confirmed. [Process capability guidance](https://www.itl.nist.gov/div898/handbook/pmc/section1/pmc16.htm)
+
+These synthetic exports contain 1,200 readings from three lathes, two shifts and two weeks, with five pieces per sample. Drawing revision F tightens the OD-250 upper limit from 25.050 to 25.040 mm. [Shift A](../examples/mes-week-shift-a.csv), [shift B](../examples/mes-week-shift-b.csv), [limits](../examples/mes-week-limits.csv) and [SPC decisions](../examples/mes-week-spc.csv).
+
+```sh
+gaussian-window examples/mes-week-shift-a.csv --readings examples/mes-week-shift-b.csv \
+  --specs examples/mes-week-limits.csv --group-by Cell Item DrawingRev ShiftCode \
+  --spec-key Item DrawingRev --value-column OD_mm --date-column Stamp --unit mm \
+  --lower-column LSL_mm --upper-column USL_mm --week 2026-W50 \
+  --spc-status examples/mes-week-spc.csv --handoff \
+  --trace-columns ShiftCode JobNo PieceID SampleID GageID --output mes-week.md
+```
+
+```text
+Highest predicted total: 2026-W50 / LATHE-07 / OD-250 / F / B, 287324 PPM (mostly above the upper limit). Stability: Out of control.
+31 of 600 readings outside limits (5 below, 26 above).
+Wrote mes-week.md
+```
+
+The file starts with the selected week, units, measurement column and input file names. Here are two rows from the group summary.
+
+| Cell | Item | DrawingRev | ShiftCode | LSL | USL | Observed | Predicted total (PPM) | Ppk | Stability |
+| --- | --- | --- | --- | --- | --- | --- | --- | --- | --- |
+| LATHE-07 | OD-250 | F | B | 24.950 | 25.040 | 26/100 (0, 26) | 287324 (above) | 0.187 | Out of control |
+| LATHE-16 | OD-320 | C | B | 31.965 | 32.040 | 0/100 (0, 0) | 2811.25 (below) | 0.986 | Pending |
+
+The recheck table keeps the work order, piece, sample and gage IDs so a lead can find the piece. Here is one row.
+
+| Cell | Item | DrawingRev | ShiftCode | JobNo | PieceID | SampleID | GageID | Timestamp | Reading (OD&#95;mm) | Lower limit | Upper limit | Outside limit |
+| --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- |
+| LATHE-07 | OD-250 | F | B | WO-5007B1 | 001335 | S50-07-B-03 | MIC-12 | 2026-12-07T19:02:48 | 25.044 | 24.950 | 25.040 | Above |
+
+For a group summary alone, omit `--handoff` and `--trace-columns` and choose a `.csv` or `.md` output. For a handoff before the control-chart review, omit `--spc-status` and all groups show `Pending`.
 
 ## Numerical methods and validation
 

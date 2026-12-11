@@ -21,8 +21,11 @@ from ._measurement_report import (
     CSV_FIELDS,
     PPM_FIELDS,
     PREDICTION_FIELDS,
+    RECHECK_FIELDS,
     RECHECK_HEADERS,
     REPORT_HEADERS,
+    STABILITY,
+    STABILITY_VALUES,
     TRACE_KEYS,
     Prediction,
     ReportRow,
@@ -365,113 +368,194 @@ def _read_specs(
     return specs
 
 
-def _write_raw_report(args: argparse.Namespace, lower: str, upper: str, output: Path) -> str:
+def _stability(value: str, line: int, column: str) -> str:
+    label = STABILITY_VALUES.get(" ".join(value.casefold().split()))
+    if label is None:
+        raise ValueError(
+            f"line {line}, column {column!r}: enter Confirmed, Out of control, or Pending."
+        )
+    return label
+
+
+def _read_spc(path: Path, group_by: list[str]) -> dict[tuple[str, ...], str]:
+    statuses: dict[tuple[str, ...], str] = {}
+    with _export_records(path) as (line, header, rows):
+        *key_columns, status_column = _export_columns(header, line, [*group_by, "Status"])
+        key_label = ", ".join(header[index] for index in key_columns)
+        for row_line, row in rows:
+            key = _group_key(row, row_line, header, key_columns)
+            if key in statuses:
+                raise ValueError(
+                    f"line {row_line}, column {key_label!r}: duplicate SPC group key {key!r}. "
+                    "Keep one status row per group."
+                )
+            statuses[key] = _stability(row[status_column], row_line, header[status_column])
+    return statuses
+
+
+def _recheck_columns(
+    args: argparse.Namespace,
+    header: list[str],
+    line: int,
+    key_columns: list[int],
+    value_column: int,
+    date_column: int | None,
+    reading_heading: str,
+) -> tuple[tuple[str, ...], list[int]]:
+    group_headings = [name.strip() for name in args.group_by]
+    traces = _export_columns(header, line, list(args.trace_columns or TRACE_KEYS))
+    labels = (
+        tuple(header[index] for index in traces) if args.trace_columns is not None else TRACE_KEYS
+    )
+    reserved = RECHECK_HEADERS | {reading_heading.casefold()}
+    extra_keys = []
+    trace_columns = []
+    for label, index in zip(labels, traces, strict=True):
+        if index in (value_column, date_column):
+            raise ValueError(
+                f"line {line}, column {header[index]!r}: {label} identifies the part. "
+                "Use a different header for the reading or date."
+            )
+        if label.casefold() in reserved:
+            raise ValueError(
+                f"line {line}, column {label!r}: reserved recheck header. "
+                "Choose a different --trace-columns header or rename this input column."
+            )
+        if index in key_columns:
+            if args.trace_columns is not None:
+                group_headings[key_columns.index(index)] = label
+        else:
+            extra_keys.append(label)
+            trace_columns.append(index)
+    timestamp, _, *limits_and_side = RECHECK_FIELDS
+    return ("Week", *group_headings, *extra_keys, timestamp, reading_heading, *limits_and_side), (
+        trace_columns
+    )
+
+
+def _write_raw_report(
+    args: argparse.Namespace, readings: list[Path], lower: str, upper: str, output: Path
+) -> str:
     specs = _read_specs(args.specs, args.spec_key, lower, upper)
+    statuses = _read_spc(args.spc_status, args.group_by) if args.spc_status is not None else {}
     groups: dict[tuple[str, ...], tuple[tuple[Decimal, Decimal], list[Decimal]]] = {}
     rechecks: list[tuple[object, ...]] = []
     count = 0
-    with _export_records(args.csv_file) as (line, header, rows):
-        selected = [*args.group_by, args.value_column]
-        if args.date_column is not None:
-            selected.append(args.date_column)
-        indices = _export_columns(header, line, selected)
-        nkeys = len(args.group_by)
-        key_columns, value_column = indices[:nkeys], indices[nkeys]
-        date_column = indices[-1] if args.date_column is not None else None
-        keys = tuple(header[index] for index in key_columns)
-        reserved = REPORT_HEADERS if date_column is None else REPORT_HEADERS | {"week"}
-        trace_columns: list[int] = []
-        trace_keys: tuple[str, ...] = ()
-        group_headings = [name.strip() for name in args.group_by]
-        if args.recheck:
-            reserved = RECHECK_HEADERS
-            traces = _export_columns(header, line, list(args.trace_columns or TRACE_KEYS))
-            labels = (
-                tuple(header[index] for index in traces)
-                if args.trace_columns is not None
-                else TRACE_KEYS
-            )
-            for label, index in zip(labels, traces, strict=True):
-                if index in (value_column, date_column):
-                    raise ValueError(
-                        f"line {line}, column {header[index]!r}: {label} identifies the part. "
-                        "Use a different header for the reading or date."
-                    )
-                if label.casefold() in reserved:
-                    raise ValueError(
-                        f"line {line}, column {label!r}: reserved recheck header. "
-                        "Choose a different --trace-columns header or rename this input column."
-                    )
-                if index in key_columns:
-                    if args.trace_columns is not None:
-                        group_headings[key_columns.index(index)] = label
-                else:
-                    trace_keys += (label,)
-                    trace_columns.append(index)
-        for key_name in keys:
-            if key_name.casefold() in reserved:
-                raise ValueError(
-                    f"line {line}, column {key_name!r}: reserved report header. "
-                    "Rename this group column in the input."
+    summary_keys: tuple[str, ...] = ()
+    recheck_header: tuple[str, ...] = ()
+    first_header = (1, args.date_column or args.value_column)
+    with_recheck = args.recheck or args.handoff
+    with_stability = args.spc_status is not None or args.handoff
+    reading = args.value_column.strip()
+    reading_heading = f"Reading ({reading})"
+    for path in readings:
+        with _export_records(path) as (line, header, rows):
+            selected = [*args.group_by, args.value_column]
+            if args.date_column is not None:
+                selected.append(args.date_column)
+            indices = _export_columns(header, line, selected)
+            nkeys = len(args.group_by)
+            key_columns, value_column = indices[:nkeys], indices[nkeys]
+            date_column = indices[-1] if args.date_column is not None else None
+            keys = tuple(header[index] for index in key_columns)
+            if path == readings[0]:
+                summary_keys = ("Week", *keys) if date_column is not None else keys
+                empty_column = (
+                    date_column if args.week and date_column is not None else value_column
                 )
-        by_name = {header[index].casefold(): index for index in key_columns}
-        spec_columns = [by_name[name.strip().casefold()] for name in args.spec_key]
-        spec_label = ", ".join(header[index] for index in spec_columns)
-        for row_line, row in rows:
-            timestamp = row[date_column] if date_column is not None else ""
-            week = (
-                _week(timestamp, row_line, header[date_column]) if date_column is not None else ""
-            )
-            if args.week is not None and week != args.week:
-                continue
-            key = _group_key(row, row_line, header, key_columns)
-            spec_key = tuple(row[index] for index in spec_columns)
-            if spec_key not in specs:
-                raise ValueError(
-                    f"line {row_line}, column {spec_label!r}: no specification for {spec_key!r}. "
-                    "Add a matching row to the specification CSV or correct the key."
+                first_header = (line, header[empty_column])
+            reserved = REPORT_HEADERS if date_column is None else REPORT_HEADERS | {"week"}
+            if with_stability:
+                reserved = reserved | {STABILITY.casefold()}
+            trace_columns: list[int] = []
+            if with_recheck:
+                recheck_fields, trace_columns = _recheck_columns(
+                    args, header, line, key_columns, value_column, date_column, reading_heading
                 )
-            if week:
-                key = (week, *key)
-            value = _decimal_value(row[value_column], row_line, header[value_column])
-            count += 1
-            if args.recheck:
+                if path == readings[0]:
+                    recheck_header = recheck_fields
+                recheck_reserved = RECHECK_HEADERS | {reading_heading.casefold()}
+                reserved = recheck_reserved if args.recheck else reserved | recheck_reserved
+            for key_name in keys:
+                if key_name.casefold() in reserved:
+                    raise ValueError(
+                        f"line {line}, column {key_name!r}: reserved report header. "
+                        "Rename this group column in the input."
+                    )
+            by_name = {header[index].casefold(): index for index in key_columns}
+            spec_columns = [by_name[name.strip().casefold()] for name in args.spec_key]
+            spec_label = ", ".join(header[index] for index in spec_columns)
+            for row_line, row in rows:
+                timestamp = row[date_column] if date_column is not None else ""
+                week = (
+                    _week(timestamp, row_line, header[date_column])
+                    if date_column is not None
+                    else ""
+                )
+                if args.week is not None and week != args.week:
+                    continue
+                key = _group_key(row, row_line, header, key_columns)
+                spec_key = tuple(row[index] for index in spec_columns)
+                if spec_key not in specs:
+                    raise ValueError(
+                        f"line {row_line}, column {spec_label!r}: no specification for {spec_key!r}. "
+                        "Add a matching row to the specification CSV or correct the key."
+                    )
+                if week:
+                    key = (week, *key)
+                value = _decimal_value(row[value_column], row_line, header[value_column])
                 low, high = specs[spec_key]
-                if value < low or value > high:
+                count += 1
+                if with_recheck and (value < low or value > high):
                     trace = _group_key(row, row_line, header, trace_columns)
                     side = "Below" if value < low else "Above"
                     rechecks.append((*key, *trace, timestamp, value, low, high, side))
-            else:
-                if key not in groups:
-                    groups[key] = specs[spec_key], []
-                groups[key][1].append(value)
-        if count == 0:
-            if args.week is not None and date_column is not None:
-                raise ValueError(
-                    f"line {line}, column {header[date_column]!r}: no readings in {args.week}. "
-                    "Choose an ISO week covered by this CSV."
-                )
+                if not args.recheck:
+                    if key not in groups:
+                        groups[key] = specs[spec_key], []
+                    groups[key][1].append(value)
+    if count == 0:
+        line, column = first_header
+        names = ", ".join(str(path) for path in readings)
+        if args.week is not None:
             raise ValueError(
-                f"line {line}, column {header[value_column]!r}: add at least one measurement row."
+                f"{names}: line {line}, column {column!r}: no readings in {args.week}. "
+                "Choose an ISO week covered by the input CSV."
             )
+        raise ValueError(
+            f"{names}: line {line}, column {column!r}: add at least one measurement row."
+        )
     unit = args.unit.strip()
+    sources = (tuple(path.name for path in readings), args.specs.name)
     if args.recheck:
         return write_recheck(
             output,
-            ("Week", *group_headings, *trace_keys),
+            recheck_header,
             rechecks,
             count=count,
             unit=unit,
             week=args.week,
-            source_files=(args.csv_file.name, args.specs.name),
+            source_files=sources,
         )
-    if date_column is not None:
-        keys = ("Week", *keys)
     reports = [
-        summarize_group(key, unit, limits, values) for key, (limits, values) in groups.items()
+        summarize_group(
+            key,
+            unit,
+            limits,
+            values,
+            stability=statuses.get(key[1:], "Pending") if with_stability else None,
+        )
+        for key, (limits, values) in groups.items()
     ]
-    source_files = (args.csv_file.name, args.specs.name) if date_column is not None else None
-    return write_report(output, keys, reports, source_files=source_files)
+    return write_report(
+        output,
+        summary_keys,
+        reports,
+        source_files=sources if args.date_column is not None or len(readings) > 1 else None,
+        spc_file=args.spc_status.name if args.spc_status is not None else None,
+        reading=reading if with_stability else None,
+        recheck=(recheck_header, rechecks, count) if args.handoff else None,
+    )
 
 
 def _scored_row(key: tuple[str, ...], fields: dict[str, str], line: int) -> ReportRow:
@@ -513,6 +597,7 @@ def _scored_row(key: tuple[str, ...], fields: dict[str, str], line: int) -> Repo
         int(below),
         int(above),
         prediction,
+        _stability(fields[STABILITY], line, STABILITY) if STABILITY in fields else None,
     )
 
 
@@ -529,6 +614,8 @@ def _scored_report(path: Path) -> tuple[tuple[str, ...], list[ReportRow]]:
         if normalized.isdisjoint(name.casefold() for name in PREDICTION_FIELDS):
             omitted.update(PREDICTION_FIELDS)
         fields = [name for name in CSV_FIELDS if name not in omitted]
+        if any(name.casefold() == STABILITY.casefold() for name in header[unit + 1 :]):
+            fields.append(STABILITY)
         indices = _export_columns(header, line, [*keys, *fields])
         result = [
             _scored_row(
@@ -545,8 +632,19 @@ def _scored_report(path: Path) -> tuple[tuple[str, ...], list[ReportRow]]:
 
 def _measurement_command(args: argparse.Namespace) -> int:
     try:
-        if args.trace_columns is not None and not args.recheck:
-            raise ValueError("Use --trace-columns with --recheck.")
+        if args.trace_columns is not None:
+            if not (args.recheck or args.handoff):
+                raise ValueError(
+                    "Use --trace-columns with --recheck. It also works with --handoff."
+                )
+            if len(args.trace_columns) < 3:
+                raise ValueError("Give --trace-columns at least three headers for tracing parts.")
+        if args.handoff and args.recheck:
+            raise ValueError(
+                "Use --handoff to include rechecks with the summary, or use --recheck."
+            )
+        if args.spc_status is not None and args.recheck:
+            raise ValueError("Use --spc-status with a group summary or --handoff.")
         raw_options = {
             "group-by": args.group_by,
             "spec-key": args.spec_key,
@@ -560,11 +658,17 @@ def _measurement_command(args: argparse.Namespace) -> int:
             or args.date_column is not None
             or args.week is not None
             or args.recheck
+            or args.readings
+            or args.spc_status is not None
+            or args.handoff
         ):
             raise ValueError("Use --specs to score raw measurements.")
         if args.date_column is None and (args.week is not None or args.recheck):
             flag = "--recheck" if args.recheck else "--week"
             raise ValueError(f"Use --date-column with {flag}.")
+        if (args.handoff or args.spc_status is not None) and args.week is None:
+            flag = "--handoff" if args.handoff else "--spc-status"
+            raise ValueError(f"Use --week with {flag} to select the report week.")
         for flag, value in (
             ("--quality", args.quality),
             ("--details", args.details),
@@ -576,7 +680,12 @@ def _measurement_command(args: argparse.Namespace) -> int:
                 raise ValueError(f"Use {flag} without --specs or --output.")
         if output is None or suffix not in {".csv", ".md"}:
             raise ValueError("Use --output with a .csv or .md file name.")
-        inputs = [path for path in (args.csv_file, args.specs) if path is not None]
+        if args.handoff and suffix != ".md":
+            raise ValueError("Use --output with a .md file name for the two --handoff tables.")
+        readings = [args.csv_file, *(args.readings or [])]
+        if len({path.resolve() for path in readings}) != len(readings):
+            raise ValueError("List each readings CSV once to avoid counting readings twice.")
+        inputs = [*readings, *(path for path in (args.specs, args.spc_status) if path is not None)]
         if any(output.resolve() == path.resolve() for path in inputs):
             raise ValueError(f"{output}: choose an output file different from the input files.")
         if args.specs is None:
@@ -603,7 +712,7 @@ def _measurement_command(args: argparse.Namespace) -> int:
             for name, options in (("lower", lower), ("upper", upper)):
                 if len({option.strip().casefold() for option in options}) > 1:
                     raise ValueError(f"Choose one header for --{name}-column.")
-            conclusion = _write_raw_report(args, lower[0], upper[0], output)
+            conclusion = _write_raw_report(args, readings, lower[0], upper[0], output)
     except (OSError, ValueError) as exc:
         print(f"gaussian-window: {exc}", file=sys.stderr)
         return 2
@@ -658,6 +767,19 @@ def main() -> int:
         "--specs", type=Path, metavar="CSV", help="specification table for raw data"
     )
     parser.add_argument(
+        "--readings",
+        type=Path,
+        action="append",
+        metavar="CSV",
+        help="add another raw export with the same mapped columns (repeatable)",
+    )
+    parser.add_argument(
+        "--spc-status",
+        type=Path,
+        metavar="CSV",
+        help="external SPC decisions for --week, keyed by --group-by headers plus Status",
+    )
+    parser.add_argument(
         "--group-by", nargs="+", metavar="HEADER", help="measurement headers that identify a group"
     )
     parser.add_argument(
@@ -674,10 +796,15 @@ def main() -> int:
         help="list out-of-spec readings for recheck instead of ranking groups",
     )
     parser.add_argument(
+        "--handoff",
+        action="store_true",
+        help="write the group summary and rechecks for --week together in one .md file",
+    )
+    parser.add_argument(
         "--trace-columns",
-        nargs=3,
-        metavar=("SHIFT", "WORK_ORDER", "SERIAL"),
-        help="input headers for --recheck (default: Shift WorkOrder SerialNo)",
+        nargs="+",
+        metavar="HEADER",
+        help="three or more part identifiers for --recheck or --handoff (default: Shift WorkOrder SerialNo)",
     )
     parser.add_argument(
         "--unit", help="measurement unit shared by the values and limits (required with --specs)"
@@ -686,18 +813,24 @@ def main() -> int:
         "--output", type=Path, metavar="FILE", help="write the measurement report to .csv or .md"
     )
     args = parser.parse_args()
-    if args.recheck or any(
-        getattr(args, option) is not None
-        for option in (
-            "specs",
-            "group_by",
-            "spec_key",
-            "value_column",
-            "date_column",
-            "week",
-            "trace_columns",
-            "unit",
-            "output",
+    if (
+        args.recheck
+        or args.handoff
+        or any(
+            getattr(args, option) is not None
+            for option in (
+                "specs",
+                "group_by",
+                "spec_key",
+                "value_column",
+                "date_column",
+                "week",
+                "trace_columns",
+                "unit",
+                "output",
+                "readings",
+                "spc_status",
+            )
         )
     ):
         return _measurement_command(args)

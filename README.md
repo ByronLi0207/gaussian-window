@@ -58,7 +58,7 @@ After [installation](#install), run these examples from the root of the cloned r
 | [Estimate wafer yield from real data](docs/case-furnace.md#estimate-yield) | `gaussian-window examples/furnace-input.csv --quality` |
 | [Open the browser calculator for very narrow intervals](docs/details.md#use-the-browser-calculator) | `open docs/index.html` |
 
-After ranking the gage groups, [list individual readings for recheck](docs/details.md#list-readings-for-recheck) or [use your export's trace headers](docs/details.md#recheck-with-your-export-headers).
+After ranking the gage groups, [list individual readings for recheck](docs/details.md#list-readings-for-recheck) or [use your export's trace headers](docs/details.md#recheck-with-your-export-headers). For handoff, [combine shift exports and add SPC status](docs/details.md#prepare-a-weekly-shift-handoff).
 
 See the [inspection workflows](docs/details.md#inspection-workflows) for full commands and example outputs.
 

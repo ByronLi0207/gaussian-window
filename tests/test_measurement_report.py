@@ -544,7 +544,7 @@ def test_recheck_csv_keeps_trace_keys_and_only_lists_actual_breaches(
     assert output.read_bytes().startswith(b"\xef\xbb\xbf")
     headings = (
         "Week,Machine,PartNo,SpecRev,Shift,WorkOrder,SerialNo,Timestamp,"
-        "Reading,Lower limit,Upper limit,Outside limit,Unit"
+        "Reading (OD_mm),Lower limit,Upper limit,Outside limit,Unit"
     )
     assert output.read_text(encoding="utf-8-sig").splitlines() == [
         headings,
