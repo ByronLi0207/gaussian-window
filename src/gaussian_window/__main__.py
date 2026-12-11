@@ -12,7 +12,7 @@ from collections import defaultdict
 from collections.abc import Callable, Iterable, Iterator
 from contextlib import contextmanager
 from datetime import datetime
-from decimal import Decimal, localcontext
+from decimal import Decimal, InvalidOperation, localcontext
 from hashlib import file_digest
 from itertools import combinations
 from pathlib import Path
@@ -21,8 +21,8 @@ from typing import TextIO
 from ._inspection import _StandardizedEndpointError, inspection_moments, inspection_quality
 from ._measurement_report import (
     CSV_FIELDS,
+    DEFAULT_OBSERVED_PERCENTILES,
     HANDOFF_HEADERS,
-    OBSERVED_HEADERS,
     PPM_FIELDS,
     PREDICTION_FIELDS,
     RECHECK_FIELDS,
@@ -34,6 +34,7 @@ from ._measurement_report import (
     Prediction,
     ReportRow,
     is_iso_week,
+    observed_fields,
     summarize_group,
     write_observed_report,
     write_recheck,
@@ -50,6 +51,11 @@ _GROUPED = re.compile(r"[+-]?[1-9][0-9]{0,2}(?:,[0-9]{3})+(?:\.[0-9]*)?(?:[eE][+
 _SPACE_GROUPED = re.compile(
     r"[+-]?[0-9]{1,3}(?:[ \u00a0\u2009\u202f][0-9]{3})+(?:[.,][0-9]*)?(?:[eE][+-]?[0-9]+)?"
 )
+_DECIMAL_COMMA = re.compile(
+    r"[+-]?(?:[0-9]+|[1-9][0-9]{0,2}(?P<space>[ \u00a0\u202f])[0-9]{3}"
+    r"(?:(?P=space)[0-9]{3})*)(?:,[0-9]+)?(?:[eE][+-]?[0-9]+)?"
+)
+_DECIMAL_COMMA_TRANSLATION = str.maketrans(",", ".", " \u00a0\u202f")
 _INFINITIES = {"inf", "+inf", "-inf", "infinity", "+infinity", "-infinity"}
 _LIMIT_HEADERS = (
     ("lower", "lsl", "lower limit", "lower_limit", "lowerlimit"),
@@ -66,7 +72,7 @@ class _UnreadableNumber(ValueError):
     """A blank, non-numeric, or non-finite cell."""
 
 
-def _records(source: TextIO) -> Iterator[tuple[int, list[str]]]:
+def _records(source: TextIO, *, delimiter: str = ",") -> Iterator[tuple[int, list[str]]]:
     physical_line = ""
 
     def track_lines() -> Iterator[str]:
@@ -75,7 +81,7 @@ def _records(source: TextIO) -> Iterator[tuple[int, list[str]]]:
             physical_line = line
             yield line
 
-    reader = csv.reader(track_lines(), strict=True)
+    reader = csv.reader(track_lines(), delimiter=delimiter, strict=True)
     while True:
         line = reader.line_num + 1
         try:
@@ -180,7 +186,7 @@ def _number(cell: str, line: int, column: str, *, allow_infinity: bool) -> float
     return value
 
 
-def _check_row(row: list[str], header: list[str], line: int) -> None:
+def _check_row(row: list[str], header: list[str], line: int, *, delimiter: str = ",") -> None:
     if len(row) < len(header):
         missing_name = header[len(row)].strip()
         column = repr(missing_name) if missing_name else str(len(row) + 1)
@@ -188,9 +194,10 @@ def _check_row(row: list[str], header: list[str], line: int) -> None:
             f"line {line}, column {column}: missing field. Match the number of fields in the header."
         )
     if len(row) > len(header):
+        separators = "commas" if delimiter == "," else "semicolons"
         raise ValueError(
             f"line {line}, column {len(header) + 1}: unexpected field. "
-            "Match the number of fields in the header and quote fields containing commas."
+            f"Match the number of fields in the header and quote fields containing {separators}."
         )
 
 
@@ -287,16 +294,18 @@ def _process(
 
 
 @contextmanager
-def _export_records(path: Path) -> Iterator[tuple[int, list[str], Iterator[tuple[int, list[str]]]]]:
+def _export_records(
+    path: Path, *, delimiter: str = ","
+) -> Iterator[tuple[int, list[str], Iterator[tuple[int, list[str]]]]]:
     try:
         with path.open(encoding="utf-8-sig", newline="") as source:
-            records = _records(source)
+            records = _records(source, delimiter=delimiter)
             line, header = next(records, (1, []))
             header = [name.strip() for name in header]
 
             def checked_rows() -> Iterator[tuple[int, list[str]]]:
                 for row_line, row in records:
-                    _check_row(row, header, row_line)
+                    _check_row(row, header, row_line, delimiter=delimiter)
                     yield row_line, row
 
             yield line, header, checked_rows()
@@ -340,12 +349,28 @@ def _group_key(row: list[str], line: int, header: list[str], columns: list[int])
 
 def _decimal_value(cell: str, line: int, column: str) -> Decimal:
     value = _number(cell, line, column, allow_infinity=False)
-    exact = Decimal(cell.strip().replace(",", ""))
+    try:
+        exact = Decimal(cell.strip().replace(",", ""))
+    except InvalidOperation:
+        raise ValueError(
+            f"line {line}, column {column!r}: number is outside the supported decimal range. "
+            "Use an exponent closer to zero."
+        ) from None
     if value == 0 and exact != 0:
         raise ValueError(
             f"line {line}, column {column!r}: number is too small. Use smaller measurement units."
         )
     return exact
+
+
+def _decimal_comma_value(cell: str, line: int, column: str) -> Decimal:
+    cell = cell.strip()
+    if cell and not _DECIMAL_COMMA.fullmatch(cell):
+        raise ValueError(
+            f"line {line}, column {column!r}: use a decimal comma, as in 1234,56. "
+            "Use spaces to separate groups of three digits in the integer part."
+        )
+    return _decimal_value(cell.translate(_DECIMAL_COMMA_TRANSLATION), line, column)
 
 
 def _week(cell: str, line: int, column: str) -> str:
@@ -377,13 +402,23 @@ def _iso_week(value: str) -> str:
     )
 
 
-def _observed_limit(value: str) -> Decimal:
+def _observed_limit(value: str, *, decimal_comma_csv: bool) -> Decimal:
+    if decimal_comma_csv and "," in value:
+        raise argparse.ArgumentTypeError(
+            "use a decimal point and omit thousands separators with --decimal-comma-csv."
+        )
     try:
-        return _decimal_value(value, 1, "--observed-above")
+        return _decimal_value(value, 1, "threshold")
     except ValueError:
         raise argparse.ArgumentTypeError(
             "enter a finite numeric threshold in the same unit as the readings."
         ) from None
+
+
+def _percentile(value: str) -> int:
+    if re.fullmatch(r"[0-9]{1,3}", value) and 1 <= int(value) <= 100:
+        return int(value)
+    raise argparse.ArgumentTypeError("enter a whole percentile between 1 and 100.")
 
 
 def _limit_columns(
@@ -441,9 +476,14 @@ def _limit_columns(
 
 
 def _spec_limits(
-    row: list[str], line: int, header: list[str], columns: list[int]
+    row: list[str],
+    line: int,
+    header: list[str],
+    columns: list[int],
+    *,
+    parse_value: Callable[[str, int, str], Decimal] = _decimal_value,
 ) -> tuple[Decimal, Decimal]:
-    low, high, *extra = (_decimal_value(row[index], line, header[index]) for index in columns)
+    low, high, *extra = (parse_value(row[index], line, header[index]) for index in columns)
     if extra:
         nominal, low_tol, high_tol = low, high, extra[0]
         if high_tol < 0:
@@ -611,9 +651,17 @@ def _write_raw_report(
     overrides: tuple[str | None, str | None],
     output: Path,
     warn: Callable[[str], None],
+    *,
+    threshold: Decimal | None,
 ) -> str:
     notes: list[str] = []
-    threshold: Decimal | None = args.observed_above
+    below = args.observed_below is not None
+    percentiles = args.percentiles or DEFAULT_OBSERVED_PERCENTILES
+    reserved_fields = (
+        REPORT_HEADERS
+        if threshold is None
+        else frozenset(name.casefold() for name in observed_fields(percentiles, below=below))
+    )
     inline = args.specs is None and threshold is None
     specs = _read_specs(args.specs, spec_keys, overrides, notes) if args.specs is not None else {}
     groups: dict[tuple[str, ...], tuple[tuple[Decimal, Decimal], list[Decimal]]] = {}
@@ -625,12 +673,14 @@ def _write_raw_report(
     summary_keys: tuple[str, ...] = ()
     recheck_header: tuple[str, ...] = ()
     first_header = (1, args.date_column or args.value_column)
+    delimiter = ";" if args.decimal_comma_csv else ","
+    parse_value = _decimal_comma_value if args.decimal_comma_csv else _decimal_value
     with_recheck = args.recheck or args.handoff
     with_stability = args.spc_status is not None or args.handoff
     reading = args.value_column.strip()
     reading_heading = f"Reading ({reading})"
     for path in readings:
-        with _export_records(path) as (line, header, rows):
+        with _export_records(path, delimiter=delimiter) as (line, header, rows):
             selected = [*args.group_by, args.value_column]
             if args.date_column is not None:
                 selected.append(args.date_column)
@@ -649,7 +699,7 @@ def _write_raw_report(
                     date_column if args.week and date_column is not None else value_column
                 )
                 first_header = (line, header[empty_column])
-            reserved = REPORT_HEADERS if threshold is None else OBSERVED_HEADERS
+            reserved = reserved_fields
             if date_column is not None:
                 reserved = reserved | {"week"}
             if with_stability:
@@ -682,7 +732,7 @@ def _write_raw_report(
                     if week != args.week:
                         continue
                 try:
-                    value = _decimal_value(row[value_column], row_line, header[value_column])
+                    value = parse_value(row[value_column], row_line, header[value_column])
                 except _UnreadableNumber as exc:
                     if first_skipped is None:
                         first_skipped = path, str(exc)
@@ -699,7 +749,9 @@ def _write_raw_report(
                     continue
                 spec_key = tuple(row[index] for index in spec_columns)
                 if inline:
-                    limits = _spec_limits(row, row_line, header, limit_columns)
+                    limits = _spec_limits(
+                        row, row_line, header, limit_columns, parse_value=parse_value
+                    )
                     if specs.setdefault(spec_key, limits) != limits:
                         raise ValueError(
                             f"line {row_line}, column {spec_label!r}: conflicting limits for "
@@ -748,7 +800,15 @@ def _write_raw_report(
     )
     if threshold is not None:
         write_observed_report(
-            output, summary_keys, observed_groups, unit, threshold, sources[0], notes
+            output,
+            summary_keys,
+            observed_groups,
+            unit,
+            threshold,
+            sources[0],
+            notes,
+            percentiles=percentiles,
+            below=below,
         )
         return "\n".join((f"Usable readings in report: {count}.", *notes))
     if args.recheck:
@@ -895,7 +955,15 @@ def _measurement_command(args: argparse.Namespace) -> int:
             print(line, file=sys.stderr)
 
     try:
-        if args.observed_above is not None:
+        below = args.observed_below is not None
+        threshold = args.observed_below if below else args.observed_above
+        if args.percentiles is not None:
+            if threshold is None:
+                raise ValueError("Use --percentiles with --observed-above or --observed-below.")
+            if len(set(args.percentiles)) != len(args.percentiles):
+                raise ValueError("Give each --percentiles value once.")
+        if threshold is not None:
+            observed_flag = "--observed-below" if below else "--observed-above"
             for option in (
                 "specs",
                 "spec_key",
@@ -907,7 +975,7 @@ def _measurement_command(args: argparse.Namespace) -> int:
             ):
                 if getattr(args, option):
                     flag = "--" + option.replace("_", "-")
-                    raise ValueError(f"Use --observed-above without {flag}.")
+                    raise ValueError(f"Use {observed_flag} without {flag}.")
         recheck_output = args.recheck_output
         if recheck_output is not None:
             if not args.handoff:
@@ -931,7 +999,8 @@ def _measurement_command(args: argparse.Namespace) -> int:
         suffix = output.suffix.casefold() if output is not None else ""
         raw = (
             args.specs is not None
-            or args.observed_above is not None
+            or threshold is not None
+            or args.decimal_comma_csv
             or any(raw_options.values())
             or args.spec_key is not None
             or args.date_column is not None
@@ -1004,7 +1073,7 @@ def _measurement_command(args: argparse.Namespace) -> int:
                         )
                     scope = "with --specs" if args.specs is not None else "for raw measurements"
                     raise ValueError(f"Use --{flag} {scope}.")
-            spec_keys = (args.spec_key or args.group_by) if args.observed_above is None else []
+            spec_keys = (args.spec_key or args.group_by) if threshold is None else []
             group_columns = {name.strip().casefold() for name in args.group_by}
             if any(name.strip().casefold() not in group_columns for name in spec_keys):
                 raise ValueError("Include every --spec-key header in --group-by.")
@@ -1018,7 +1087,9 @@ def _measurement_command(args: argparse.Namespace) -> int:
             if len(readings) > 1:
                 _warn_identical_readings(readings, warn)
             overrides = (lower[0] if lower else None, upper[0] if upper else None)
-            conclusion = _write_raw_report(args, readings, spec_keys, overrides, output, warn)
+            conclusion = _write_raw_report(
+                args, readings, spec_keys, overrides, output, warn, threshold=threshold
+            )
     except (OSError, ValueError) as exc:
         for warning in handoff_warnings:
             print(warning, file=sys.stderr)
@@ -1088,6 +1159,11 @@ def main() -> int:
         help="add another raw export with the same mapped columns (repeatable)",
     )
     parser.add_argument(
+        "--decimal-comma-csv",
+        action="store_true",
+        help="read raw measurement files with semicolon separators and decimal commas",
+    )
+    parser.add_argument(
         "--spc-status",
         type=Path,
         metavar="CSV",
@@ -1110,11 +1186,26 @@ def main() -> int:
     parser.add_argument(
         "--week", type=_iso_week, metavar="YYYY-Www", help="include only this ISO week"
     )
-    parser.add_argument(
+    observed = parser.add_mutually_exclusive_group()
+    observed.add_argument(
         "--observed-above",
-        type=_observed_limit,
+        action="append",
         metavar="LIMIT",
         help="report P50, P90, and the observed share above LIMIT by group",
+    )
+    observed.add_argument(
+        "--observed-below",
+        action="append",
+        metavar="LIMIT",
+        help="report P50, P90, and the observed share below LIMIT by group",
+    )
+    parser.add_argument(
+        "--percentiles",
+        nargs="+",
+        action="extend",
+        type=_percentile,
+        metavar="P",
+        help="choose whole percentiles from 1 to 100 for an observed report (default: 50 90)",
     )
     parser.add_argument(
         "--recheck",
@@ -1142,16 +1233,28 @@ def main() -> int:
         "--unit",
         help=(
             "measurement unit shared by the values and limits (required with --specs). "
-            "Also required for inline limits and --observed-above."
+            "Also required for inline limits and observed reports."
         ),
     )
     parser.add_argument(
         "--output", type=Path, metavar="FILE", help="write the measurement report to .csv or .md"
     )
     args = parser.parse_args()
+    for option in ("observed_above", "observed_below"):
+        values = getattr(args, option)
+        if values is None:
+            continue
+        try:
+            limits = [
+                _observed_limit(value, decimal_comma_csv=args.decimal_comma_csv) for value in values
+            ]
+        except argparse.ArgumentTypeError as exc:
+            parser.error(f"argument --{option.replace('_', '-')}: {exc}")
+        setattr(args, option, limits[-1])
     if (
         args.recheck
         or args.handoff
+        or args.decimal_comma_csv
         or any(
             getattr(args, option) is not None
             for option in (
@@ -1162,6 +1265,8 @@ def main() -> int:
                 "date_column",
                 "week",
                 "observed_above",
+                "observed_below",
+                "percentiles",
                 "trace_columns",
                 "unit",
                 "output",

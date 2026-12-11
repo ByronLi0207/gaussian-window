@@ -2,7 +2,7 @@
 
 import csv
 import re
-from bisect import bisect_right
+from bisect import bisect_left, bisect_right
 from collections.abc import Iterator, Mapping, Sequence
 from contextlib import ExitStack, contextmanager
 from dataclasses import dataclass
@@ -50,16 +50,7 @@ HANDOFF_HEADERS = frozenset(name.casefold() for name in (_HANDOFF_OBSERVED, _HAN
 TRACE_KEYS = ("Shift", "WorkOrder", "SerialNo")
 RECHECK_FIELDS = ("Timestamp", "Reading", "Lower limit", "Upper limit", "Outside limit")
 RECHECK_HEADERS = frozenset(name.casefold() for name in ("Week", *RECHECK_FIELDS, "Unit"))
-_OBSERVED_FIELDS = (
-    "Unit",
-    "Threshold",
-    "Sample count",
-    "P50",
-    "P90",
-    "Above threshold",
-    "Above threshold (%)",
-)
-OBSERVED_HEADERS = frozenset(name.casefold() for name in _OBSERVED_FIELDS)
+DEFAULT_OBSERVED_PERCENTILES = (50, 90)
 _MARKDOWN_ESCAPES = str.maketrans(
     {character: f"&#{ord(character)};" for character in "&<>\\|`*_[]"} | {"\n": " ", "\r": " "}
 )
@@ -73,6 +64,18 @@ def is_iso_week(value: str) -> bool:
     except ValueError:
         return False
     return True
+
+
+def observed_fields(percentiles: Sequence[int], *, below: bool) -> tuple[str, ...]:
+    side = "Below" if below else "Above"
+    return (
+        "Unit",
+        "Threshold",
+        "Sample count",
+        *(f"P{p}" for p in percentiles),
+        f"{side} threshold",
+        f"{side} threshold (%)",
+    )
 
 
 @dataclass(frozen=True)
@@ -424,32 +427,39 @@ def write_observed_report(
     threshold: Decimal,
     reading_files: tuple[str, ...],
     notes: Sequence[str],
+    *,
+    percentiles: Sequence[int],
+    below: bool,
 ) -> None:
     def rows() -> Iterator[tuple[object, ...]]:
         for key, values in sorted(groups.items()):
             ordered = sorted(values)
             count = len(ordered)
             # The zero-based nearest-rank index is ceil(p * count / 100) - 1.
-            p50, p90 = (ordered[(p * count - 1) // 100] for p in (50, 90))
-            above = count - bisect_right(ordered, threshold)
+            ranks = (ordered[(p * count - 1) // 100] for p in percentiles)
+            outside = (
+                bisect_left(ordered, threshold)
+                if below
+                else count - bisect_right(ordered, threshold)
+            )
             yield (
                 *key,
                 unit,
                 threshold,
                 count,
-                p50,
-                p90,
-                above,
-                f"{Decimal(above * 100) / count:.2f}",
+                *ranks,
+                outside,
+                f"{Decimal(outside * 100) / count:.2f}",
             )
 
-    header = (*keys, *_OBSERVED_FIELDS)
+    header = (*keys, *observed_fields(percentiles, below=below))
     with _report_destinations(output) as (destination,):
         if output.suffix.casefold() == ".md":
             destination.write(_source_note((reading_files, None), inline_limits=False))
+            side = "below" if below else "above"
             destination.write(
                 "Percentiles use nearest rank. The percentage is the share of usable readings "
-                "strictly above the threshold.\n"
+                f"strictly {side} the threshold.\n"
             )
             for note in notes:
                 destination.write(note.translate(_MARKDOWN_ESCAPES) + "\n")

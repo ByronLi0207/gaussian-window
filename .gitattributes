@@ -1,1 +1,2 @@
 /validation/data/hourly_temperature_2024_01.csv -text whitespace=cr-at-eol
+/examples/meter-demand.csv -text whitespace=cr-at-eol

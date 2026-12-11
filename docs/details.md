@@ -195,6 +195,48 @@ gaussian-window examples/ed-waits.csv --group-by 'CTAS Level' 'Arrival Shift' \
 | 2026-W49 | 3 | Day | min | 120 | 11 | 66 | 120 | 1 | 9.09 |
 | 2026-W49 | 3 | Night | min | 120 | 11 | 115 | 180 | 4 | 36.36 |
 
+Use `--percentiles` to select whole percentiles from 1 to 100 in report column order. This [synthetic request log](../examples/api-latency.csv) illustrates a weekly review of API latency by route.
+
+```sh
+gaussian-window examples/api-latency.csv --group-by Route --value-column 'Duration (ms)' \
+  --date-column Timestamp --week 2026-W50 --unit ms --observed-above 250 \
+  --percentiles 50 95 99 --output api-week.csv
+```
+
+```csv
+Week,Route,Unit,Threshold,Sample count,P50,P95,P99,Above threshold,Above threshold (%)
+2026-W50,GET /search,ms,250,100,79,130,240,1,1.00
+2026-W50,POST /checkout,ms,250,100,129,250,340,5,5.00
+```
+
+Use `--observed-below LIMIT` to count readings strictly below a floor. This [synthetic optical monitor export](../examples/optical-power.csv) checks receive power against a common warning floor for the sampled optics.
+
+```sh
+gaussian-window examples/optical-power.csv --group-by Switch Port \
+  --value-column 'Optical Receive Power (dBm)' --date-column Timestamp \
+  --week 2026-W50 --unit dBm --observed-below -14.10 --output optics-week.csv
+```
+
+```csv
+Week,Switch,Port,Unit,Threshold,Sample count,P50,P90,Below threshold,Below threshold (%)
+2026-W50,SW-DIST-01,Twe1/0/24,dBm,-14.10,6,-14.12,-13.72,3,50.00
+2026-W50,SW-DIST-02,Twe1/0/23,dBm,-14.10,6,-13.05,-11.95,0,0.00
+```
+
+Use `--decimal-comma-csv` for semicolon-delimited raw exports such as this [synthetic building meter export](../examples/meter-demand.csv), with comma decimals and optional space-grouped thousands in readings and inline limits. Use a decimal point without thousands separators for command-line thresholds, and standard comma-delimited CSV for separate limits, SPC files and reports.
+
+```sh
+gaussian-window examples/meter-demand.csv --group-by Site --value-column 'Active Power (kW)' \
+  --date-column Timestamp --week 2026-W50 --unit kW --observed-above 75 \
+  --decimal-comma-csv --output demand-week.csv
+```
+
+```csv
+Week,Site,Unit,Threshold,Sample count,P50,P90,Above threshold,Above threshold (%)
+2026-W50,Building-A,kW,75,6,75.000,81.500,3,50.00
+2026-W50,Building-B; Annex,kW,75,6,70.050,75.000,0,0.00
+```
+
 #### List readings for recheck
 
 Give the shift lead the readings that fall outside the drawing limits. This synthetic export contains 600 shaft diameter readings in mm from three lathes and two shifts over two weeks. Part B-180 changes drawing revision between weeks. [Synthetic gage export](../examples/gage-rolling.csv) and [synthetic drawing limits](../examples/gage-rolling-specs.csv).

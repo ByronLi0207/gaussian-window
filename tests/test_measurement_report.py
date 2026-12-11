@@ -48,6 +48,367 @@ def run_report(raw, specs, output, *options, encoding="utf-8"):
     )
 
 
+@pytest.mark.parametrize("extension", ["csv", "md"])
+def test_observed_report_selects_percentiles_in_requested_order(tmp_path, extension):
+    raw = tmp_path / "latency.csv"
+    raw.write_text(
+        "Route,Duration (ms)\n" + "".join(f"/checkout,{n}\n" for n in range(100, 0, -1)),
+        encoding="utf-8",
+    )
+    output = tmp_path / f"weekly.{extension}"
+    result = run_cli(
+        raw,
+        "--group-by",
+        "Route",
+        "--value-column",
+        "Duration (ms)",
+        "--unit",
+        "ms",
+        "--observed-above",
+        "95",
+        "--percentiles",
+        "50",
+        "99",
+        "95",
+        "--output",
+        output,
+    )
+
+    assert result.returncode == 0, result.stderr
+    report = output.read_text(encoding="utf-8-sig")
+    if extension == "csv":
+        assert report.splitlines() == [
+            "Route,Unit,Threshold,Sample count,P50,P99,P95,Above threshold,Above threshold (%)",
+            "/checkout,ms,95,100,50,99,95,5,5.00",
+        ]
+    else:
+        assert "| P50 | P99 | P95 | Above threshold |" in report
+        assert "| /checkout | ms | 95 | 100 | 50 | 99 | 95 | 5 | 5.00 |" in report
+
+
+@pytest.mark.parametrize("extension", ["csv", "md"])
+def test_observed_report_counts_strictly_below_negative_floor(tmp_path, extension):
+    raw = tmp_path / "optics.csv"
+    raw.write_text(
+        "Port,TX Power,RX Power\n001,-3,-14.11\n001,-3,-14.10\n001,-3,-14.09\n001,-3,\n",
+        encoding="utf-8",
+    )
+    output = tmp_path / f"weekly.{extension}"
+    result = run_cli(
+        raw,
+        "--group-by",
+        "Port",
+        "--value-column",
+        "RX Power",
+        "--unit",
+        "dBm",
+        "--observed-below",
+        "-14.10",
+        "--output",
+        output,
+    )
+
+    assert result.returncode == 0, result.stderr
+    assert "Skipped 1 reading" in result.stdout
+    report = output.read_text(encoding="utf-8-sig")
+    if extension == "csv":
+        assert report.splitlines() == [
+            "Port,Unit,Threshold,Sample count,P50,P90,Below threshold,Below threshold (%)",
+            "001,dBm,-14.10,3,-14.10,-14.09,1,33.33",
+        ]
+    else:
+        assert "strictly below the threshold" in report
+        assert "| 001 | dBm | -14.10 | 3 | -14.10 | -14.09 | 1 | 33.33 |" in report
+
+
+def test_observed_report_reads_semicolon_export_with_decimal_commas(tmp_path):
+    raw = tmp_path / "meter.csv"
+    raw.write_text(
+        "Stamp;Site;Power (kW);Contract Demand (kW)\n"
+        '2026-12-07;"Annex; B";74,950;90,000\n'
+        '2026-12-08;"Annex; B";75,000;90,000\n'
+        '2026-12-09;"Annex; B";75,001;90,000\n'
+        '2026-12-10;"Annex; B";;90,000\n'
+        '2026-12-14;"Annex; B";90,000;90,000\n',
+        encoding="utf-8",
+    )
+    output = tmp_path / "weekly.csv"
+    result = run_cli(
+        raw,
+        "--group-by",
+        "Site",
+        "--value-column",
+        "Power (kW)",
+        "--date-column",
+        "Stamp",
+        "--week",
+        "2026-W50",
+        "--unit",
+        "kW",
+        "--observed-above",
+        "75",
+        "--decimal-comma-csv",
+        "--output",
+        output,
+    )
+
+    assert result.returncode == 0, result.stderr
+    assert "Skipped 1 reading" in result.stdout
+    with output.open(encoding="utf-8-sig", newline="") as stream:
+        [row] = csv.DictReader(stream)
+    assert row["Site"] == "Annex; B"
+    assert (row["Sample count"], row["P50"], row["P90"]) == ("3", "75.000", "75.001")
+    assert (row["Above threshold"], row["Above threshold (%)"]) == ("1", "33.33")
+
+
+def test_observed_percentile_endpoints_with_one_utf8_reading(tmp_path):
+    raw = tmp_path / "latency.csv"
+    raw.write_bytes(
+        "\ufeffRoute,Latency (ms),Latency\r\nGET /caf\u00e9,1.234,999\r\n".encode("utf-8")
+    )
+    output = tmp_path / "weekly.csv"
+    result = run_cli(
+        raw,
+        "--group-by",
+        "Route",
+        "--value-column",
+        "Latency (ms)",
+        "--unit",
+        "ms",
+        "--observed-above",
+        "1.234",
+        "--percentiles",
+        "100",
+        "1",
+        "--output",
+        output,
+    )
+
+    assert result.returncode == 0, result.stderr
+    assert output.read_text(encoding="utf-8-sig").splitlines() == [
+        "Route,Unit,Threshold,Sample count,P100,P1,Above threshold,Above threshold (%)",
+        "GET /caf\u00e9,ms,1.234,1,1.234,1.234,0,0.00",
+    ]
+
+
+@pytest.mark.parametrize(
+    ("options", "diagnostic"),
+    [
+        (["--percentiles", "0"], "whole percentile between 1 and 100"),
+        (["--percentiles", "101"], "whole percentile between 1 and 100"),
+        (["--percentiles", "99.9"], "whole percentile between 1 and 100"),
+        (["--percentiles", "99", "--percentiles", "099"], "Give each --percentiles value once"),
+        (["--percentiles", "99"], "column 'p99': reserved report header"),
+    ],
+)
+def test_observed_percentiles_reject_invalid_or_ambiguous_columns(tmp_path, options, diagnostic):
+    raw = tmp_path / "latency.csv"
+    raw.write_text("p99,Latency\nSearch,101\n", encoding="utf-8")
+    output = tmp_path / "weekly.csv"
+    result = run_cli(
+        raw,
+        "--group-by",
+        "P99",
+        "--value-column",
+        "Latency",
+        "--unit",
+        "ms",
+        "--observed-above",
+        "100",
+        *options,
+        "--output",
+        output,
+    )
+
+    assert result.returncode == 2
+    assert diagnostic in result.stderr
+    assert not output.exists()
+
+
+@pytest.mark.parametrize(
+    ("floor", "readings", "expected"),
+    [
+        (
+            "-14.10",
+            ["-14.100000000000000000001", "-14.10", "-14.099999999999999999999"],
+            ("3", "-14.10", "1", "33.33"),
+        ),
+        ("0", ["-0.0001"], ("1", "-0.0001", "1", "100.00")),
+    ],
+)
+def test_observed_below_preserves_exact_comparison(tmp_path, floor, readings, expected):
+    raw = tmp_path / "optics.csv"
+    raw.write_text(
+        "Port,Power,TX\n" + "".join(f"001,{value},-42\n" for value in readings), encoding="utf-8"
+    )
+    output = tmp_path / "weekly.csv"
+    result = run_cli(
+        raw,
+        "--group-by",
+        "Port",
+        "--value-column",
+        "Power",
+        "--unit",
+        "dBm",
+        "--observed-below",
+        floor,
+        "--output",
+        output,
+    )
+
+    assert result.returncode == 0, result.stderr
+    with output.open(encoding="utf-8-sig", newline="") as stream:
+        [row] = csv.DictReader(stream)
+    fields = ("Sample count", "P50", "Below threshold", "Below threshold (%)")
+    assert tuple(row[field] for field in fields) == expected
+
+
+@pytest.mark.parametrize("source", ["reading", "locale-reading", "threshold"])
+def test_observed_below_rejects_an_extreme_decimal_exponent_cleanly(tmp_path, source):
+    raw = tmp_path / "optics.csv"
+    extreme = "0e999999999999999999999999"
+    floor = extreme if source == "threshold" else "-14.10"
+    if source == "locale-reading":
+        raw.write_text(f"Port;Power\n001;-15,0\n001;{extreme}\n", encoding="utf-8")
+    else:
+        raw.write_text(f"Port,Power\n001,-15.0\n001,{extreme}\n", encoding="utf-8")
+    output = tmp_path / "weekly.csv"
+    result = run_cli(
+        raw,
+        "--group-by",
+        "Port",
+        "--value-column",
+        "Power",
+        "--unit",
+        "dBm",
+        "--observed-below",
+        floor,
+        *(("--decimal-comma-csv",) if source == "locale-reading" else ()),
+        "--output",
+        output,
+    )
+
+    assert result.returncode == 2
+    if source == "threshold":
+        assert "argument --observed-below: enter a finite numeric threshold" in result.stderr
+    else:
+        assert "line 3, column 'Power':" in result.stderr
+        assert "supported decimal range" in result.stderr
+    assert "Traceback" not in result.stderr
+    assert not output.exists()
+
+
+def test_decimal_comma_csv_reads_grouped_digits_and_prefers_exact_limit_headers(tmp_path):
+    raw = tmp_path / "meter.csv"
+    raw.write_bytes(
+        (
+            "\ufeffSite;Power (kW);lower;upper;LSL;USL\r\n"
+            '"Annex; \u00c9";1\u202f234,501;1\u00a0230,000;1\u00a0234,500;1,000;9\u202f999,000\r\n'
+        ).encode("utf-8")
+    )
+    output = tmp_path / "weekly.csv"
+    result = run_cli(
+        raw,
+        "--group-by",
+        "Site",
+        "--value-column",
+        "Power (kW)",
+        "--unit",
+        "kW",
+        "--decimal-comma-csv",
+        "--output",
+        output,
+    )
+
+    assert result.returncode == 0, result.stderr
+    with output.open(encoding="utf-8-sig", newline="") as stream:
+        [row] = csv.DictReader(stream)
+    assert row["Site"] == "Annex; \u00c9"
+    assert (row["Lower limit"], row["Upper limit"], row["Mean"]) == (
+        "1230.000",
+        "1234.500",
+        "1234.501",
+    )
+    assert (row["Sample count"], row["Observed above"]) == ("1", "1")
+
+
+@pytest.mark.parametrize(
+    "bad_number", ["1.234", "1,234.5", "1\u202f23,50", "1\u202f234\u00a0567,50"]
+)
+def test_decimal_comma_csv_rejects_ambiguous_number_instead_of_a_partial_report(
+    tmp_path, bad_number
+):
+    raw = tmp_path / "meter.csv"
+    raw.write_text(f"Site;Power\nAnnex;1,234\nAnnex;{bad_number}\n", encoding="utf-8")
+    output = tmp_path / "weekly.csv"
+    output.write_text("existing report", encoding="utf-8")
+    result = run_cli(
+        raw,
+        "--group-by",
+        "Site",
+        "--value-column",
+        "Power",
+        "--unit",
+        "kW",
+        "--observed-above",
+        "1.233",
+        "--decimal-comma-csv",
+        "--output",
+        output,
+    )
+
+    assert result.returncode == 2
+    assert "line 3, column 'Power': use a decimal comma" in result.stderr
+    assert output.read_text(encoding="utf-8") == "existing report"
+
+
+@pytest.mark.parametrize("direction", ["--observed-above", "--observed-below"])
+def test_decimal_comma_csv_rejects_ambiguous_command_line_threshold(tmp_path, direction):
+    raw = tmp_path / "meter.csv"
+    raw.write_text("Site;Power\nAnnex;75,100\n", encoding="utf-8")
+    output = tmp_path / "weekly.csv"
+    result = run_cli(
+        raw,
+        "--group-by",
+        "Site",
+        "--value-column",
+        "Power",
+        "--unit",
+        "kW",
+        direction,
+        "75,001",
+        "--decimal-comma-csv",
+        "--output",
+        output,
+    )
+
+    assert result.returncode == 2
+    assert f"argument {direction}: use a decimal point" in result.stderr
+    assert not output.exists()
+
+
+def test_standard_observed_report_still_accepts_grouped_command_line_threshold(tmp_path):
+    raw = tmp_path / "meter.csv"
+    raw.write_text('Site,Power\nAnnex,"1,235"\n', encoding="utf-8")
+    output = tmp_path / "weekly.csv"
+    result = run_cli(
+        raw,
+        "--group-by",
+        "Site",
+        "--value-column",
+        "Power",
+        "--unit",
+        "kW",
+        "--observed-above",
+        "1,234",
+        "--output",
+        output,
+    )
+
+    assert result.returncode == 0, result.stderr
+    assert "Annex,kW,1234,1,1235,1235,1,100.00" in output.read_text(encoding="utf-8-sig")
+
+
 @pytest.fixture
 def exports(tmp_path):
     raw = tmp_path / "gage-export.csv"
